@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Open Graph image</title>
+<style>
+  body { display: block !important; width: 1200px; height: 630px; position: relative; overflow: hidden; background: #F5F1EA; }
+  #sun { position: absolute; width: 400px; height: 400px; border-radius: 50%; background: #FBE7B2; left: 690px; top: 24px; }
+  #iso { position: absolute !important; left: 455px; top: 0; width: 770px; height: 630px; background: none !important; overflow: visible; }
+  .words { position: absolute; left: 64px; top: 62px; width: 520px; color: #17130F; }
+  .words h1 { font: 800 72px/1.0 'Gabarito'; letter-spacing: -0.035em; }
+  mark { color: inherit; background: linear-gradient(#F0B429, #F0B429) 0 88% / 100% 34% no-repeat; }
+  .words p { font: 400 25px/1.4 'Figtree'; color: #2A241E; margin-top: 22px; width: 400px; }
+  #note { position: absolute; left: 64px; bottom: 42px; width: 292px; height: 200px; rotate: -3deg; background: #FFFDF9; border: 2px solid #17130F; border-radius: 6px; overflow: hidden; }
+  #top { position: absolute !important; inset: 0; }
+  #note .dim { display: none; }
+  .address { position: absolute; right: 52px; bottom: 36px; font: 800 28px/1 'Gabarito'; letter-spacing: -0.02em; color: #17130F; }
+  .address b { color: #A02E14; font-weight: 800; }
+</style>
+</head>
+<body>
+  <div id="sun"></div>
+  <div id="iso" class="stage"></div>
+  <div class="words">
+    <h1>Plan your<br><mark>veg patch</mark><br>before you saw</h1>
+    <p>Lay out the planters, see them in 3D, get the cutting list.</p>
+  </div>
+  <div id="note"><div id="top" class="stage"></div></div>
+  <div class="address">grdn.stqn<b>.tech</b></div>
+  <script type="module" src="./og.ts"></script>
+</body>
+</html>
