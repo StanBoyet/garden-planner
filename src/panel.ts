@@ -2,7 +2,7 @@ import { type Board, type Cut, type GroupResult, canMinimiseCost, cutGroups } fr
 import { cm, h, metres } from './dom.ts'
 import { bounds } from './geometry.ts'
 import {
-  ITEM_KINDS, LIMITS, ROLES, SIDES, clamp, copyPlanter, newId, stockFor, wallHeight, type Planter, type Role, type SiteItem,
+  ITEM_KINDS, LIMITS, OPTIONS, REACH, ROLES, SIDES, clamp, copyPlanter, newId, squares, stockFor, wallHeight, type Planter, type Role, type SiteItem,
 } from './model.ts'
 import { buildParts } from './parts.ts'
 import { store } from './store.ts'
@@ -82,10 +82,10 @@ export class Panel {
     return h('label', { class: 'field' }, h('span', null, name), control, hint ? h('small', null, hint) : null)
   }
 
-  private number(key: string, value: number, range: readonly [number, number], set: (n: number) => void, { unit = 'cm', step = 0 } = {}) {
+  private number(key: string, value: number, range: readonly [number, number], set: (n: number) => void, { unit = 'cm', step = 0, disabled = false } = {}) {
     const per = unit === 'cm' ? 10 : 1
     const input = h('input', {
-      type: 'number', 'data-key': key, value: value / per, min: range[0] / per, max: range[1] / per, step: step || (per === 10 ? 'any' : 1), inputmode: 'decimal',
+      type: 'number', 'data-key': key, disabled, value: value / per, min: range[0] / per, max: range[1] / per, step: step || (per === 10 ? 'any' : 1), inputmode: 'decimal',
       onchange: () => {
         const n = input.valueAsNumber
         if (Number.isFinite(n)) set(Math.round(clamp(n * per, range)))
@@ -115,10 +115,15 @@ export class Panel {
     return h('button', { type: 'button', class: 'plain', 'data-key': key, onclick, ...props }, name)
   }
 
-  private turnField(box: { rot: number }) {
+  private option(key: (typeof OPTIONS)[number]['key'], planter: Planter) {
+    const o = OPTIONS.find((x) => x.key === key)!
+    return this.check(key, o.name, o.has(planter), (on) => store.editPlanter((q) => o.set(q, on)))
+  }
+
+  private turnField(box: { rot: number }, disabled = false) {
     return this.field('Rotation', h('span', { class: 'row' },
-      this.number('rot', box.rot, [-360, 360], (n) => store.edit((b) => { b.rot = ((n % 360) + 360) % 360 }), { unit: '°' }),
-      this.button('turn', 'Turn 90°', turnSelected)))
+      this.number('rot', box.rot, [-360, 360], (n) => store.edit((b) => { b.rot = ((n % 360) + 360) % 360 }), { unit: '°', disabled }),
+      this.button('turn', 'Turn 90°', turnSelected, { disabled })))
   }
 
   // Tabs
@@ -140,6 +145,8 @@ export class Panel {
     const board = stockFor(plan, 'wall').width
     const edit = (fn: (p: Planter) => void) => store.editPlanter(fn)
     const warning = planterWarning(p)
+    const { along, across } = squares(p.length, p.width)
+    const T = stockFor(plan, 'wall').thickness
     const t = p.trellis
     const { hoops } = buildParts(p, plan)
     return [
@@ -153,8 +160,12 @@ export class Panel {
         this.button('rows-more', '+', () => edit((q) => { q.rows++ }), { disabled: p.rows >= LIMITS.rows[1], 'aria-label': 'One board higher' })),
         `${p.rows} ${p.rows === 1 ? 'board' : 'boards'} of ${cm(board)} cm`),
       this.turnField(p),
+      h('details', { class: 'squares' }, h('summary', null, `${along} × ${across} planting squares`),
+        h('p', null, `Square foot gardening splits a bed into squares of about 30 cm. Here each is about ${Math.round((p.length - 2 * T) / along / 10)} × ${Math.round((p.width - 2 * T) / across / 10)} cm.`),
+        h('p', null, 'Plants per square: 1 tomato, pepper or cabbage; 4 lettuces; 9 beets, spinach or bush beans; 16 carrots or radishes.')),
+      Math.min(p.length, p.width) > REACH ? h('p', { class: 'note' }, `Wider than ${cm(REACH)} cm, so the middle is hard to reach.`) : null,
       h('fieldset', null,
-        this.check('trellis', 'Trellis', !!t, (on) => edit((q) => { q.trellis = on ? { sides: ['back'], height: 1200, spacing: 250, verticals: true } : null })),
+        this.option('trellis', p),
         ...(t ? [
           h('div', { class: 'sides', role: 'group', 'aria-label': 'Trellis sides' }, ...SIDES.map((side) =>
             this.check(`side-${side}`, side[0]!.toUpperCase() + side.slice(1), t.sides.includes(side), (on) => edit((q) => {
@@ -167,13 +178,13 @@ export class Panel {
           this.check('t-vert', 'Upright slats too', t.verticals, (on) => edit((q) => { q.trellis!.verticals = on })),
         ] : [])),
       h('fieldset', null,
-        this.check('legs', 'Legs and floor', !!p.legs, (on) => edit((q) => { q.legs = on ? { height: 400 } : null })),
+        this.option('legs', p),
         p.legs ? this.field('Leg height', this.number('l-height', p.legs.height, LIMITS.legs, (n) => edit((q) => { q.legs!.height = n })), 'Below the walls. Edge floor boards need notching around the posts.') : null),
       h('fieldset', null,
-        this.check('rim', 'Top rim', p.rim, (on) => edit((q) => { q.rim = on })),
+        this.option('rim', p),
         p.rim && t ? h('small', null, 'Trellis sides get no rim, because the posts are in the way.') : null),
       h('fieldset', null,
-        this.check('hoops', 'Hoops', !!p.hoops, (on) => edit((q) => { q.hoops = on ? { count: Math.max(2, Math.round(q.length / 600) + 1), height: Math.round(q.width / 20) * 10 } : null })),
+        this.option('hoops', p),
         ...(p.hoops ? [
           this.field('Number', this.number('h-count', p.hoops.count, LIMITS.hoops, (n) => edit((q) => { q.hoops!.count = n }), { unit: '' })),
           this.field('Height above the wall', this.number('h-height', p.hoops.height, LIMITS.hoopHeight, (n) => edit((q) => { q.hoops!.height = n })), `${hoops.length} tubes of ${cm(hoops[0]!.length)} cm`),
@@ -181,6 +192,7 @@ export class Panel {
       h('div', { class: 'row actions' },
         this.button('copy', 'Duplicate', duplicateSelected),
         this.button('remove', 'Delete', deleteSelected),
+        this.button('wood', 'Choose the wood', () => { this.show('wood'); store.refresh() }),
         this.button('done', 'All planters', () => store.select(null))),
     ].filter((n) => n !== null)
   }
@@ -211,21 +223,22 @@ export class Panel {
               }), { 'aria-label': `Add a corner after corner ${i + 1}` }),
               this.button(`c${i}del`, 'Delete', () => store.update((q) => { q.site.outline.splice(i, 1) }), { disabled: outline.length <= 3, 'aria-label': `Delete corner ${i + 1}` }))))))),
       h('h2', null, 'Fixed things'),
-      h('p', { class: 'note' }, 'Walls, doors, trees and paths. You can move them on the plan while this tab is open.'),
+      h('p', { class: 'note' }, 'Walls, doors, trees and paths. You can move them on the plan while this tab is open, unless they are locked.'),
       h('ul', { class: 'picks' }, ...items.map((i) => h('li', null,
         h('button', { type: 'button', 'data-key': `item-${i.id}`, 'aria-pressed': String(i.id === item?.id), onclick: () => store.select(i.id === item?.id ? null : { type: 'item', id: i.id }) },
-          h('b', null, i.name), h('span', null, `${cm(i.length)} × ${cm(i.width)} × ${cm(i.height)} cm`)),
+          h('b', null, i.name), h('span', null, `${i.locked ? 'Locked, ' : ''}${cm(i.length)} × ${cm(i.width)} × ${cm(i.height)} cm`)),
         i.id === item?.id ? h('div', { class: 'sub' },
+          this.check('i-lock', 'Locked in place', i.locked, (on) => edit((x) => { x.locked = on })),
           this.field('Name', this.textInput('i-name', i.name, (v) => edit((x) => { x.name = v }))),
           this.field('Kind', this.select('i-kind', i.kind, ITEM_KINDS.map((k) => [k, k[0]!.toUpperCase() + k.slice(1)] as const), (v) => edit((x) => { x.kind = v }))),
-          this.field('Length', this.number('i-l', i.length, LIMITS.item, (n) => edit((x) => { x.length = n }))),
-          this.field('Width', this.number('i-w', i.width, LIMITS.item, (n) => edit((x) => { x.width = n }))),
-          this.field('Height', this.number('i-h', i.height, [0, 20000], (n) => edit((x) => { x.height = n }))),
-          this.turnField(i),
-          h('div', { class: 'row actions' }, this.button('i-del', 'Delete', deleteSelected))) : null))),
+          this.field('Length', this.number('i-l', i.length, LIMITS.item, (n) => edit((x) => { x.length = n }), { disabled: i.locked })),
+          this.field('Width', this.number('i-w', i.width, LIMITS.item, (n) => edit((x) => { x.width = n }), { disabled: i.locked })),
+          this.field('Height', this.number('i-h', i.height, [0, 20000], (n) => edit((x) => { x.height = n }), { disabled: i.locked })),
+          this.turnField(i, i.locked),
+          h('div', { class: 'row actions' }, this.button('i-del', 'Delete', deleteSelected, { disabled: i.locked }))) : null))),
       h('div', { class: 'row actions' }, this.button('i-add', 'Add a fixed thing', () => {
         const id = newId()
-        store.update((p) => { p.site.items.push({ id, name: 'Tree', kind: 'tree', x: Math.round((b.x0 + b.x1) / 2), y: Math.round((b.y0 + b.y1) / 2), rot: 0, length: 1000, width: 1000, height: 2500 }) })
+        store.update((p) => { p.site.items.push({ id, name: 'Tree', kind: 'tree', x: Math.round((b.x0 + b.x1) / 2), y: Math.round((b.y0 + b.y1) / 2), rot: 0, length: 1000, width: 1000, height: 2500, locked: false }) })
         store.select({ type: 'item', id })
       })),
     ]
@@ -234,11 +247,16 @@ export class Panel {
   private woodTab(): Node[] {
     const plan = store.plan
     const inUse = new Set(Object.values(plan.uses))
+    const usedFor = (id: string) => {
+      const roles = ROLES.filter((r) => plan.uses[r] === id).map((r) => ROLE_NAMES[r].toLowerCase())
+      return roles.length ? `Used for ${roles.join(', ')}` : 'Not used yet. Choose what it is for below.'
+    }
     const edit = (i: number, fn: (s: typeof plan.stock[number]) => void) => store.update((p) => fn(p.stock[i]!))
     return [
       h('h2', null, 'Wood you can buy'),
-      h('p', { class: 'note' }, 'Enter what the shop sells. Changing the width of the wall boards changes the height of the planters.'),
+      h('p', { class: 'note' }, 'Set each wood once. Every planter uses it, and links and saved files include it. Changing the width of the wall boards changes the height of the planters.'),
       ...plan.stock.map((s, i) => h('section', { class: 'stock' },
+        h('p', { class: 'note' }, usedFor(s.id)),
         this.field('Name', this.textInput(`s${i}n`, s.name, (v) => edit(i, (x) => { x.name = v }))),
         this.field('Section', h('span', { class: 'row' },
           this.number(`s${i}t`, s.thickness, LIMITS.thickness, (n) => edit(i, (x) => { x.thickness = n }), { unit: 'mm' }), '×',
@@ -361,12 +379,13 @@ function sameBoards(boards: Board[]) {
 // Actions shared with the keyboard
 
 export function turnSelected() {
+  if (store.locked) return
   store.edit((b) => { b.rot = (((b.rot + 90) % 360) + 360) % 360 })
 }
 
 export function deleteSelected() {
   const sel = store.selection
-  if (!sel) return
+  if (!sel || store.locked) return
   store.update((p) => {
     if (sel.type === 'planter') p.planters = p.planters.filter((x) => x.id !== sel.id)
     else p.site.items = p.site.items.filter((x) => x.id !== sel.id)

@@ -55,7 +55,14 @@ header .group:first-of-type { margin-left: auto; }
 
 #palette { display: flex; flex-wrap: wrap; gap: 0.375rem; }
 #palette button { display: flex; align-items: center; gap: 0.45rem; cursor: grab; touch-action: none; font-variant-numeric: tabular-nums; user-select: none; }
-#palette i { display: block; background: #6B5140; border: 2px solid #C99A5F; }
+#palette i { display: block; border: 2px solid #C99A5F; background: repeating-linear-gradient(90deg, transparent 0 4px, #A68468 4px 5px), repeating-linear-gradient(#6B5140 0 4px, #A68468 4px 5px); }
+
+.menu { position: fixed; z-index: 8; min-width: 12rem; padding: 0.25rem; background: #FFFDF9; border: 1px solid var(--text); border-radius: 4px; box-shadow: 0 4px 14px rgba(42, 36, 30, 0.18); outline: none; }
+.menu button { display: flex; width: 100%; padding: 0.35rem 0.75rem 0.35rem 0.25rem; border: 0; border-radius: 2px; text-align: left; }
+.menu button:focus-visible { background: var(--mustard-soft); outline-offset: -2px; }
+.menu .line { position: relative; margin-top: 0.55rem; } .menu .line::before { content: ''; position: absolute; inset: -0.3rem 0 auto; border-top: 1px solid var(--rule); }
+.menu .tick { flex: none; width: 1.4rem; text-align: center; }
+.squares { margin: 0.5rem 0; } .squares p { margin-top: 0.35rem; color: var(--muted); }
 
 /* Plan */
 .plan { cursor: grab; outline-offset: -3px; user-select: none; -webkit-user-select: none; }
@@ -65,13 +72,14 @@ header .group:first-of-type { margin-left: auto; }
 .outline { fill: #DCE0C4; fill-opacity: 0.55; stroke: var(--text); stroke-width: 2px; vector-effect: non-scaling-stroke; pointer-events: none; }
 .item polygon { stroke: #6E5F50; stroke-width: 1px; vector-effect: non-scaling-stroke; }
 .item.wall polygon { fill: #B9A58F; } .item.building polygon { fill: #CFC2B0; } .item.door polygon { fill: #8A5A3A; }
+.item.shed polygon { fill: #DDBB83; } .item.paving polygon { fill: #C9AFA9; }
 .item.tree polygon { fill: #9DB57F; } .item.path polygon { fill: #E3DACA; }
 .item { cursor: pointer; } .item.movable { cursor: move; }
 .item.selected polygon { stroke: var(--brick); stroke-width: 2.5px; }
 .planter { cursor: move; } .copying .planter { cursor: copy; }
 .timber { fill: #D3A76D; } .soil { fill: #6B5140; }
 .edge { fill: none; stroke: #4A3520; }
-.hoop { stroke: #F4F1EA; } .trellis { stroke: #8A5F2F; }
+.square { stroke: #A68468; stroke-opacity: 0.7; } .hoop { stroke: #F4F1EA; } .trellis { stroke: #8A5F2F; }
 .planter.bad .timber { fill: #E58B74; } .planter.bad .edge { stroke: var(--fail); }
 .plan text { font-family: var(--sans); font-weight: 600; fill: var(--text); pointer-events: none; font-variant-numeric: tabular-nums; }
 .plan .dim { paint-order: stroke; stroke: var(--bg); stroke-linejoin: round; }

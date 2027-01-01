@@ -2,7 +2,7 @@ import { cm, s } from './dom.ts'
 import {
   GRID, bounds, contains, corners, dirOf, footprint, isInside, isSquare, overlaps, rayDistance, snapShift, snapValue, toLocal, toWorld,
 } from './geometry.ts'
-import { LIMITS, clamp, copyPlanter, newPlanter, stockFor, type Box, type Planter, type Point } from './model.ts'
+import { LIMITS, clamp, copyPlanter, isGround, newPlanter, squares, stockFor, type Box, type Planter, type Point } from './model.ts'
 import { type Selection, store } from './store.ts'
 
 const SNAP_PX = 9
@@ -19,7 +19,7 @@ export function planterWarning(planter: Planter): string | null {
   const { site, planters } = store.plan
   const hit = [
     ...planters.filter((p) => p.id !== planter.id).map((p) => ({ name: p.name, shape: corners(p) })),
-    ...site.items.map((i) => ({ name: i.name, shape: footprint(i) })),
+    ...site.items.filter((i) => !isGround(i)).map((i) => ({ name: i.name, shape: footprint(i) })),
   ].find((o) => overlaps(shape, o.shape))
   if (hit) return `Overlaps ${hit.name}`
   return isInside(site.outline, planter) ? null : 'Outside the area'
@@ -28,6 +28,8 @@ export function planterWarning(planter: Planter): string | null {
 export class TopView {
   /** Fixed items only move while the area is being edited, so they can't be nudged by accident. */
   areaUnlocked = false
+  /** Called on a right-click on a planter or fixed thing. */
+  onMenu: (target: NonNullable<Selection>, x: number, y: number) => void = () => {}
   private host: HTMLElement
   private svg: SVGSVGElement
   private view: View = { x: 0, y: 0, scale: 10 }
@@ -43,6 +45,7 @@ export class TopView {
     this.svg.addEventListener('pointermove', (e) => this.move(e))
     this.svg.addEventListener('pointerup', () => this.up())
     this.svg.addEventListener('pointercancel', () => { store.cancel(); this.drag = null })
+    this.svg.addEventListener('contextmenu', (e) => this.menu(e))
     this.svg.addEventListener('wheel', (e) => {
       e.preventDefault()
       const step = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY
@@ -121,16 +124,18 @@ export class TopView {
   addAnywhere(length: number, width: number) {
     const b = bounds(store.plan.site.outline)
     const planter = newPlanter(store.plan, 0, 0, length, width)
-    const free = () => {
+    const paving = store.plan.site.items.filter(isGround).map(footprint)
+    const free = (bare: boolean) => {
       for (let y = b.y0 + width / 2; y <= b.y1 - width / 2; y += 2 * GRID) {
         for (let x = b.x0 + length / 2; x <= b.x1 - length / 2; x += 2 * GRID) {
           Object.assign(planter, { x, y })
-          if (!planterWarning(planter)) return true
+          if (!planterWarning(planter) && !(bare && paving.some((p) => overlaps(corners(planter), p)))) return true
         }
       }
       return false
     }
-    if (!free()) Object.assign(planter, { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 })
+    // Open ground first, then paving.
+    if (!free(true) && !free(false)) Object.assign(planter, { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 })
     store.update((plan) => plan.planters.push(planter))
     store.select({ type: 'planter', id: planter.id })
   }
@@ -140,7 +145,23 @@ export class TopView {
     return { x: this.view.x + (e.clientX - r.left) * this.view.scale, y: this.view.y + (e.clientY - r.top) * this.view.scale }
   }
 
+  private menu(e: MouseEvent) {
+    const body = (e.target as Element).closest<SVGElement>('[data-id]')
+    // The keyboard's menu key has no pointer position, so it acts on the selection.
+    const keyboard = e.button !== 2 && e.target === this.svg
+    const target = body ? { type: body.dataset.type as 'planter' | 'item', id: body.dataset.id! }
+      : keyboard || (e.target as Element).closest('.handles') ? store.selection : null
+    if (!target) return
+    e.preventDefault()
+    // A long press on a touch screen has already started a drag.
+    store.cancel()
+    this.drag = null
+    this.onMenu(target, e.clientX, e.clientY)
+  }
+
   private down(e: PointerEvent) {
+    // Control-click is a right-click on a Mac.
+    if (e.ctrlKey && e.button === 0) return
     if (e.button !== 0 && e.button !== 1) return
     if (this.drag) return
     const target = e.target as Element
@@ -155,7 +176,7 @@ export class TopView {
     }
     if (body && e.button === 0) {
       store.select({ type: body.dataset.type as 'planter' | 'item', id: body.dataset.id! })
-      if (store.planter || this.areaUnlocked) {
+      if (store.planter || (this.areaUnlocked && !store.locked)) {
         store.begin()
         const original = store.planter
         if (e.altKey && original) {
@@ -287,7 +308,7 @@ export class TopView {
 
     const items = site.items.map((item) => {
       const thin = Math.min(item.length, item.width) / k < 16
-      return s('g', { class: `item ${item.kind}${item.id === sel?.id ? ' selected' : ''}${this.areaUnlocked ? ' movable' : ''}`, 'data-id': item.id, 'data-type': 'item' },
+      return s('g', { class: `item ${item.kind}${item.id === sel?.id ? ' selected' : ''}${this.areaUnlocked && !item.locked ? ' movable' : ''}`, 'data-id': item.id, 'data-type': 'item' },
         s('polygon', { points: poly(footprint(item)) }),
         thin ? null : label(item, item.name, 'name', item.length >= item.width ? item.rot : item.rot + 90))
     })
@@ -295,7 +316,7 @@ export class TopView {
     const beds = planters.map((p) => this.drawPlanter(p, label, k))
     this.svg.replaceChildren(
       ...[grid, s('polygon', { class: 'outline', points: poly(site.outline) }), ...outlineLabels, ...items, ...beds].filter((n) => n !== null),
-      ...(sel && (store.planter || this.areaUnlocked) ? [this.drawHandles(sel, label, k)] : []),
+      ...(sel && (store.planter || (this.areaUnlocked && !store.locked)) ? [this.drawHandles(sel, label, k)] : []),
     )
   }
 
@@ -308,6 +329,12 @@ export class TopView {
     const g = s('g', { transform: `translate(${p.x} ${p.y}) rotate(${p.rot})` },
       s('rect', { class: 'timber', x: -L / 2, y: -W / 2, width: L, height: W }),
       s('rect', { class: 'soil', x: -inner.l / 2, y: -inner.w / 2, width: inner.l, height: inner.w }))
+    const { along, across } = squares(L, W)
+    const cell = { l: inner.l / along, w: inner.w / across }
+    if (Math.min(cell.l, cell.w) / k > 9) {
+      for (let i = 1; i < along; i++) g.append(s('line', { class: 'square', x1: i * cell.l - inner.l / 2, x2: i * cell.l - inner.l / 2, y1: -inner.w / 2, y2: inner.w / 2, 'stroke-width': k }))
+      for (let i = 1; i < across; i++) g.append(s('line', { class: 'square', y1: i * cell.w - inner.w / 2, y2: i * cell.w - inner.w / 2, x1: -inner.l / 2, x2: inner.l / 2, 'stroke-width': k }))
+    }
     if (p.hoops) {
       for (let i = 0; i < p.hoops.count; i++) {
         const hx = p.hoops.count === 1 ? 0 : -inner.l / 2 + 90 + ((inner.l - 180) * i) / (p.hoops.count - 1)
@@ -338,7 +365,7 @@ export class TopView {
     // Free space on each side, measured from the middle and level with every nearby corner,
     // so a neighbour that only faces part of the side still counts.
     if (isPlanterSelection(store.selection)) {
-      const shapes = [store.plan.site.outline, ...store.plan.site.items.map(footprint), ...store.plan.planters.filter((p) => p.id !== box.id).map(corners)]
+      const shapes = [store.plan.site.outline, ...store.plan.site.items.filter((i) => !isGround(i)).map(footprint), ...store.plan.planters.filter((p) => p.id !== box.id).map(corners)]
       for (const [ux, uy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
         const dir = { x: ux * d.x - uy * d.y, y: ux * d.y + uy * d.x }
         const reach = ux ? W : L

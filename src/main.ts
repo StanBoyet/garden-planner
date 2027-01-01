@@ -3,12 +3,11 @@ import { h } from './dom.ts'
 import { PlanFileError, downloadPlan, parsePlan } from './file.ts'
 import { IsoView } from './iso-view.ts'
 import { isPlanHash, planFromHash, planToHash } from './link.ts'
-import { examplePlan } from './model.ts'
+import { showMenu } from './menu.ts'
+import { PRESETS, examplePlan, squares } from './model.ts'
 import { Panel, deleteSelected, duplicateSelected, turnSelected } from './panel.ts'
 import { store } from './store.ts'
 import { TopView } from './top-view.ts'
-
-const SIZES = [[2000, 1000], [1200, 600], [3000, 600], [1000, 1000]] as const
 
 const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
 
@@ -21,12 +20,16 @@ try { iso = new IsoView(byId('iso')) } catch (error) {
   byId('iso').append(h('p', { class: 'note' }, '3D needs WebGL, which this browser has turned off. The plan and the shopping list still work.'))
 }
 
+top.onMenu = showMenu
+if (iso) iso.onMenu = showMenu
+
 // Palette
-byId('palette').append(...SIZES.map(([length, width]) => {
+byId('palette').append(...PRESETS.map(([length, width]) => {
+  const { along, across } = squares(length, width)
   let dragged = false
   let from = { x: 0, y: 0 }
   return h('button', {
-    type: 'button', title: 'Drag onto the plan, or click to add',
+    type: 'button', title: `${along} × ${across} squares of about 30 cm. Drag onto the plan, or click to add.`,
     onpointerdown: (e: PointerEvent) => {
       dragged = false
       from = { x: e.clientX, y: e.clientY }
@@ -34,7 +37,7 @@ byId('palette').append(...SIZES.map(([length, width]) => {
     },
     onpointermove: (e: PointerEvent) => { if (e.buttons && Math.hypot(e.clientX - from.x, e.clientY - from.y) > 5) dragged = true },
     onclick: () => { if (!dragged) top.addAnywhere(length, width); dragged = false },
-  }, h('i', { style: `width:${length / 75}px;height:${width / 75}px` }), `${length / 10} × ${width / 10}`)
+  }, h('i', { style: `width:${along * 5 + 4}px;height:${across * 5 + 4}px` }), `${length / 10} × ${width / 10}`)
 }))
 
 // Top bar
@@ -164,7 +167,7 @@ addEventListener('keydown', (e) => {
   if (key === 'escape') return run(() => store.select(null))
   const step = e.shiftKey ? 10 : 50
   const by = { arrowleft: [-step, 0], arrowright: [step, 0], arrowup: [0, -step], arrowdown: [0, step] }[key]
-  if (by && (e.target as Element).closest?.('.plan, body > :not(aside)') && (store.planter || top.areaUnlocked)) {
+  if (by && (e.target as Element).closest?.('.plan, body > :not(aside)') && (store.planter || (top.areaUnlocked && !store.locked))) {
     run(() => store.edit((b) => { b.x += by[0]!; b.y += by[1]! }))
   }
 })

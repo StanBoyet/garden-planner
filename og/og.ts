@@ -12,9 +12,9 @@ const bed = (id: string, x: number, y: number, length: number, width: number, ro
 
 plan.site.outline = [{ x: 0, y: 0 }, { x: 6000, y: 0 }, { x: 6000, y: 5000 }, { x: 0, y: 5000 }]
 plan.site.items = [
-  { id: 'wall', name: '', kind: 'wall', x: 3000, y: -100, rot: 0, length: 6000, width: 200, height: 1300 },
-  { id: 'path', name: '', kind: 'path', x: 3000, y: 2900, rot: 90, length: 4200, width: 700, height: 10 },
-  { id: 'tree', name: '', kind: 'tree', x: 5100, y: 900, rot: 0, length: 1500, width: 1500, height: 2500 },
+  { id: 'wall', name: '', kind: 'wall', x: 3000, y: -100, rot: 0, length: 6000, width: 200, height: 1300, locked: false },
+  { id: 'path', name: '', kind: 'path', x: 3000, y: 2900, rot: 90, length: 4200, width: 700, height: 10, locked: false },
+  { id: 'tree', name: '', kind: 'tree', x: 5100, y: 900, rot: 0, length: 1500, width: 1500, height: 2500, locked: false },
 ]
 plan.planters = [
   bed('a', 1700, 450, 2600, 700, 3, { trellis: { sides: ['back'], height: 1100, spacing: 250, verticals: true } }),

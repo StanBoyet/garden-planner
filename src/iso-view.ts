@@ -1,19 +1,19 @@
 import {
-  AmbientLight, BoxGeometry, BufferGeometry, CylinderGeometry, DirectionalLight, EdgesGeometry,
-  ExtrudeGeometry, Group, HemisphereLight, type Intersection, LineBasicMaterial, LineSegments, Mesh, MeshLambertMaterial, OrthographicCamera,
-  PCFShadowMap, Raycaster, Scene, Shape, SphereGeometry, TubeGeometry, CatmullRomCurve3, Vector2, Vector3, WebGLRenderer,
+  AmbientLight, BoxGeometry, BufferGeometry, CanvasTexture, CylinderGeometry, DirectionalLight, EdgesGeometry,
+  ExtrudeGeometry, Group, HemisphereLight, type Intersection, LineBasicMaterial, LineSegments, Mesh, MeshLambertMaterial, type Object3D, OrthographicCamera,
+  PCFShadowMap, PlaneGeometry, Raycaster, RepeatWrapping, SRGBColorSpace, Scene, Shape, SphereGeometry, TubeGeometry, CatmullRomCurve3, Vector2, Vector3, WebGLRenderer,
 } from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { bounds, corners, footprint } from './geometry.ts'
 import { type Plan, type Planter, type Role, type SiteItem, stockFor, wallHeight } from './model.ts'
 import { buildParts } from './parts.ts'
-import { store } from './store.ts'
+import { type Selection, store } from './store.ts'
 
 // Plan axes (x right, y down the page, z up) become three's x, z, y.
 const ISO = Math.atan(1 / Math.SQRT2) // true isometric elevation
 
 const WOOD: Record<Role, string> = { wall: '#C99A5F', post: '#A97B45', rim: '#D9B07A', slat: '#B98A52', bearer: '#9A6F3E', floor: '#BF9058' }
-const SITE: Record<SiteItem['kind'], string> = { wall: '#B9A58F', building: '#CFC2B0', door: '#8A5A3A', tree: '#7C9A5B', path: '#CFC4B2' }
+const SITE: Record<SiteItem['kind'], string> = { wall: '#B9A58F', building: '#ECEAE4', shed: '#D2A968', door: '#C08F4F', tree: '#7C9A5B', path: '#CFC4B2', paving: '#75585A' }
 
 const cube = new BoxGeometry(1, 1, 1)
 const cubeEdges = new EdgesGeometry(cube)
@@ -24,8 +24,37 @@ const tube = mat('#F4F1EA')
 const line = new LineBasicMaterial({ color: '#4A3520', transparent: true, opacity: 0.55 })
 const selectedLine = new LineBasicMaterial({ color: '#A02E14' })
 const siteMat = Object.fromEntries(Object.entries(SITE).map(([k, c]) => [k, mat(c)])) as Record<SiteItem['kind'], MeshLambertMaterial>
+const trunkMat = mat('#8A5A3A')
+const plinth = mat('#3B3A3C')
+const roof = mat('#8F6B42')
+
+/** Clay pavers in a running bond, 200 x 65 mm each. One tile of the texture covers BOND mm. */
+const BOND = { x: 1600, y: 1040 }
+const pavers = (() => {
+  const canvas = document.createElement('canvas')
+  canvas.width = 800
+  canvas.height = 520
+  const c = canvas.getContext('2d')!
+  c.fillStyle = '#4E4344'
+  c.fillRect(0, 0, 800, 520)
+  const clay = ['#7C5256', '#8A5B5A', '#6A5259', '#5F5660', '#85605A', '#704A50', '#93675F']
+  for (let row = 0; row < 16; row++) {
+    for (let i = -1; i < 8; i++) {
+      // The brick cut by the tile's edge has the same colour on both sides.
+      c.fillStyle = clay[(row * 5 + ((i + 8) % 8) * 3 + ((row * ((i + 8) % 8)) % 4)) % clay.length]!
+      c.fillRect(i * 100 + (row % 2) * 50 + 1, row * 32.5 + 1, 98, 30.5)
+    }
+  }
+  const texture = new CanvasTexture(canvas)
+  texture.wrapS = texture.wrapT = RepeatWrapping
+  texture.colorSpace = SRGBColorSpace
+  texture.anisotropy = 8
+  return new MeshLambertMaterial({ map: texture })
+})()
 
 export class IsoView {
+  /** Called on a right-click on a planter or fixed thing. */
+  onMenu: (target: NonNullable<Selection>, x: number, y: number) => void = () => {}
   private host: HTMLElement
   private renderer: WebGLRenderer
   private scene = new Scene()
@@ -66,7 +95,10 @@ export class IsoView {
     let pressed: Vector2 | null = null
     canvas.addEventListener('pointerdown', (e) => { pressed = new Vector2(e.clientX, e.clientY) })
     canvas.addEventListener('pointerup', (e) => {
-      if (pressed && pressed.distanceTo(new Vector2(e.clientX, e.clientY)) < 4) this.pick(e)
+      if (pressed && pressed.distanceTo(new Vector2(e.clientX, e.clientY)) < 4) {
+        if (e.button === 2 || e.ctrlKey) this.menu(e)
+        else if (e.button === 0) this.pick(e)
+      }
       pressed = null
     })
     new ResizeObserver(() => this.resize()).observe(host)
@@ -193,15 +225,24 @@ export class IsoView {
     })
   }
 
+  private menu(e: PointerEvent) {
+    let o = this.hit(e, [...[...this.planters.values()].map((p) => p.group), ...this.ground.children])
+    while (o && !o.userData.planter && !o.userData.item) o = o.parent
+    if (o) this.onMenu(o.userData.planter ? { type: 'planter', id: o.userData.planter as string } : { type: 'item', id: o.userData.item as string }, e.clientX, e.clientY)
+  }
+
   private pick(e: PointerEvent) {
+    let o = this.hit(e, [...this.planters.values()].map((p) => p.group))
+    while (o && !o.userData.planter) o = o.parent
+    store.select(o ? { type: 'planter', id: o.userData.planter as string } : null)
+  }
+
+  private hit(e: PointerEvent, objects: Object3D[]): Object3D | null {
     const r = this.renderer.domElement.getBoundingClientRect()
     const ray = new Raycaster()
     ray.setFromCamera(new Vector2(((e.clientX - r.left) / r.width) * 2 - 1, 1 - ((e.clientY - r.top) / r.height) * 2), this.camera)
-    const groups = [...this.planters.values()].map((p) => p.group)
-    const hit: Intersection | undefined = ray.intersectObjects(groups, true).find((i) => i.object instanceof Mesh)
-    let o = hit?.object ?? null
-    while (o && !o.userData.planter) o = o.parent
-    store.select(o ? { type: 'planter', id: o.userData.planter as string } : null)
+    const hit: Intersection | undefined = ray.intersectObjects(objects, true).find((i) => i.object instanceof Mesh)
+    return hit?.object ?? null
   }
 }
 
@@ -247,17 +288,40 @@ function buildPlanter(planter: Planter, plan: Plan, selected: boolean): Group {
 
 function buildItem(item: SiteItem): Group {
   const group = new Group()
+  group.userData.item = item.id
   const material = siteMat[item.kind]
   if (item.kind === 'tree') {
     const r = Math.max(item.length, item.width) / 2
     const trunk = Math.max(0, item.height - 1.6 * r)
-    const stem = new Mesh(new CylinderGeometry(r * 0.08 + 20, r * 0.1 + 30, trunk + r, 10), siteMat.door)
+    const stem = new Mesh(new CylinderGeometry(r * 0.08 + 20, r * 0.1 + 30, trunk + r, 10), trunkMat)
     stem.position.y = (trunk + r) / 2
     const crown = new Mesh(new SphereGeometry(1, 20, 14), material)
     crown.scale.set(item.length / 2, Math.min(0.8 * r, item.height / 2), item.width / 2)
     crown.position.y = item.height - crown.scale.y
     stem.castShadow = crown.castShadow = true
     group.add(stem, crown)
+  } else if (item.kind === 'paving') {
+    const top = new PlaneGeometry(item.length, item.width)
+    const at = top.getAttribute('position')
+    const uv = top.getAttribute('uv')
+    // Measured from the plan's origin, so the bond runs on between neighbouring areas.
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, (item.x + at.getX(i)) / BOND.x, (at.getY(i) - item.y) / BOND.y)
+    const mesh = new Mesh(top, pavers)
+    mesh.rotation.x = -Math.PI / 2
+    mesh.position.y = Math.max(6, item.height)
+    mesh.receiveShadow = true
+    group.add(mesh)
+  } else if (item.kind === 'shed') {
+    const slab = Math.min(120, item.height / 4)
+    const walls = item.height - slab
+    const boards = Math.max(1, Math.round(walls / 130))
+    const h = walls / boards
+    for (let i = 0; i < boards; i++) group.add(block(material, [0, 0, (i + 0.5) * h], [item.length, item.width, h], line))
+    group.add(block(roof, [0, 0, walls + slab / 2], [item.length + 200, item.width + 200, slab], line))
+  } else if (item.kind === 'building') {
+    const foot = Math.min(450, item.height / 3)
+    group.add(block(plinth, [0, 0, foot / 2], [item.length + 20, item.width + 20, foot], null),
+      block(material, [0, 0, (item.height + foot) / 2], [item.length, item.width, item.height - foot], line))
   } else {
     const height = item.kind === 'path' ? Math.max(6, item.height) : Math.max(1, item.height)
     group.add(block(material, [0, 0, height / 2], [item.length, item.width, height], item.kind === 'path' ? null : line))

@@ -9,7 +9,7 @@ export type Role = (typeof ROLES)[number]
 export const SIDES = ['back', 'right', 'front', 'left'] as const
 export type Side = (typeof SIDES)[number]
 
-export const ITEM_KINDS = ['wall', 'building', 'door', 'tree', 'path'] as const
+export const ITEM_KINDS = ['wall', 'building', 'shed', 'door', 'tree', 'path', 'paving'] as const
 export type ItemKind = (typeof ITEM_KINDS)[number]
 
 export interface Point { x: number; y: number }
@@ -17,7 +17,10 @@ export interface Point { x: number; y: number }
 /** A rectangle on the plan: centre, rotation in degrees, and outer size. */
 export interface Box extends Point { id: string; name: string; rot: number; length: number; width: number }
 
-export interface SiteItem extends Box { kind: ItemKind; height: number }
+/** Paving is ground: planters may stand on it. Everything else is in the way. */
+export const isGround = (item: SiteItem) => item.kind === 'paving'
+
+export interface SiteItem extends Box { kind: ItemKind; height: number; /** Can't be moved, resized, turned or deleted. */ locked: boolean }
 
 export interface Trellis { sides: Side[]; height: number; spacing: number; verticals: boolean }
 
@@ -28,6 +31,26 @@ export interface Planter extends Box {
   rim: boolean
   hoops: { count: number; height: number } | null
 }
+
+/** The extras a planter can have, with what they start as. */
+export const OPTIONS: readonly { key: 'trellis' | 'legs' | 'rim' | 'hoops'; name: string; has: (p: Planter) => boolean; set: (p: Planter, on: boolean) => void }[] = [
+  { key: 'trellis', name: 'Trellis', has: (p) => !!p.trellis, set: (p, on) => { p.trellis = on ? { sides: ['back'], height: 1200, spacing: 250, verticals: true } : null } },
+  { key: 'legs', name: 'Legs and floor', has: (p) => !!p.legs, set: (p, on) => { p.legs = on ? { height: 400 } : null } },
+  { key: 'rim', name: 'Top rim', has: (p) => p.rim, set: (p, on) => { p.rim = on } },
+  { key: 'hoops', name: 'Hoops', has: (p) => !!p.hoops, set: (p, on) => {
+    p.hoops = on ? { count: Math.max(2, Math.round(p.length / 600) + 1), height: Math.round(p.width / 20) * 10 } : null
+  } },
+]
+
+/** Square foot gardening in metric: a foot is taken as 30 cm, so a 4 × 4 foot bed is 120 × 120 cm. */
+export const SQUARE = 300
+/** Widest bed whose middle can be reached from both sides. */
+export const REACH = 1200
+export const PRESETS = [[2400, 1200], [1200, 1200], [2400, 600], [1200, 600], [900, 900]] as const
+
+/** How many planting squares a planter of this outer size divides into, along and across. */
+export const squares = (length: number, width: number) =>
+  ({ along: Math.max(1, Math.round(length / SQUARE)), across: Math.max(1, Math.round(width / SQUARE)) })
 
 export interface StockLength { length: number; priceCents: number | null }
 export interface Stock { id: string; name: string; thickness: number; width: number; lengths: StockLength[] }
@@ -100,7 +123,7 @@ export function examplePlan(): Plan {
     name: 'Example garden',
     site: {
       outline: [{ x: 0, y: 0 }, { x: 6000, y: 0 }, { x: 6000, y: 4000 }, { x: 0, y: 4000 }],
-      items: [{ id: 'wall', name: 'Brick wall', kind: 'wall', x: 3000, y: -100, rot: 0, length: 6000, width: 200, height: 1800 }],
+      items: [{ id: 'wall', name: 'Brick wall', kind: 'wall', x: 3000, y: -100, rot: 0, length: 6000, width: 200, height: 1800, locked: false }],
     },
     planters: [
       { ...base, id: 'a', name: 'Tomatoes', x: 1500, y: 400, length: 2400, width: 700, rows: 3,

@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { fileName, parsePlan, serializePlan } from '../src/file.ts'
-import { examplePlan } from '../src/model.ts'
+import { ITEM_KINDS, PRESETS, REACH, SQUARE, examplePlan, isGround, squares } from '../src/model.ts'
 
 const broken = (change: (p: any) => void) => {
   const p: any = examplePlan()
@@ -10,6 +10,30 @@ const broken = (change: (p: any) => void) => {
 
 test('a saved plan opens unchanged', () => {
   expect(parsePlan(serializePlan(examplePlan()))).toEqual(examplePlan())
+})
+
+test('every kind of fixed thing survives saving', () => {
+  const plan = examplePlan()
+  plan.site.items = ITEM_KINDS.map((kind) => ({ id: kind, name: kind, kind, x: 0, y: 0, rot: 0, length: 1000, width: 500, height: 10, locked: kind === 'wall' }))
+  expect(parsePlan(serializePlan(plan))).toEqual(plan)
+  expect(plan.site.items.filter(isGround).map((i) => i.kind)).toEqual(['paving'])
+})
+
+test('files from before locking still open, unlocked', () => {
+  const old: any = examplePlan()
+  delete old.site.items[0].locked
+  expect(parsePlan(JSON.stringify(old)).site.items[0]!.locked).toBe(false)
+  expect(broken((p) => { p.site.items[0].locked = 'yes' })).toThrow('locked')
+})
+
+test('preset planters are whole numbers of 30 cm squares', () => {
+  for (const [length, width] of PRESETS) {
+    const { along, across } = squares(length, width)
+    expect([along * SQUARE, across * SQUARE]).toEqual([length, width])
+    expect(width).toBeLessThanOrEqual(REACH)
+  }
+  expect(squares(2470, 700)).toEqual({ along: 8, across: 2 })
+  expect(squares(300, 100)).toEqual({ along: 1, across: 1 })
 })
 
 test('bad files are refused with a reason', () => {

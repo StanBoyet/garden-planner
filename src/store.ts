@@ -43,6 +43,9 @@ class Store {
   }
   get selected(): Planter | SiteItem | undefined { return this.planter ?? this.item }
 
+  /** Whether the selection is a fixed thing that has been locked in place. */
+  get locked(): boolean { return this.item?.locked ?? false }
+
   select(selection: Selection) {
     if (selection?.id === this.selection?.id) return
     this.selection = selection

@@ -34,7 +34,9 @@ const box = (o: Obj, path: string, range: readonly [number, number]): Box => ({
 
 const readItem = (v: unknown, path: string): SiteItem => {
   const o = obj(v, path)
-  return { ...box(o, path, LIMITS.item), kind: oneOf(o.kind, `${path}.kind`, ITEM_KINDS), height: int(o.height, `${path}.height`, [0, 20000]) }
+  return { ...box(o, path, LIMITS.item), kind: oneOf(o.kind, `${path}.kind`, ITEM_KINDS), height: int(o.height, `${path}.height`, [0, 20000]),
+    // Files from before locking existed don't have it.
+    locked: o.locked === undefined ? false : flag(o.locked, `${path}.locked`) }
 }
 
 const readPlanter = (v: unknown, path: string): Planter => {
