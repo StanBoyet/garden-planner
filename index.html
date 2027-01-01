@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Garden planner</title>
+  <meta name="description" content="Lay out wooden planters on a plan of your garden, see them in 3D, and get a cutting list with the least offcuts.">
+  <meta name="theme-color" content="#F5F1EA">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 5 29 12 16 19 3 12z' fill='%235A4232'/%3E%3Cpath d='M3 12 16 19v9L3 21z' fill='%23C99A5F'/%3E%3Cpath d='M29 12 16 19v9l13-7z' fill='%23A97B45'/%3E%3C/svg%3E">
+  <link rel="preload" href="/fonts/figtree-latin.woff2" as="font" type="font/woff2" crossorigin>
+</head>
+<body>
+  <header>
+    <h1>Garden planner</h1>
+    <input id="name" aria-label="Plan name" maxlength="60" autocomplete="off">
+    <div class="group">
+      <button id="undo" type="button">Undo</button>
+      <button id="redo" type="button">Redo</button>
+    </div>
+    <div class="group">
+      <button id="new" type="button">New</button>
+      <button id="open" type="button">Open</button>
+      <button id="save" type="button" class="primary">Save file</button>
+    </div>
+    <input id="file" type="file" accept=".json,application/json" hidden>
+  </header>
+  <nav class="switch" aria-label="View">
+    <button type="button" data-view="top" aria-pressed="true">Plan</button>
+    <button type="button" data-view="iso" aria-pressed="false">3D</button>
+  </nav>
+  <main id="views" data-show="top">
+    <section class="view view-top" aria-label="Plan">
+      <div class="bar-top">
+        <div id="palette" role="group" aria-label="Add a planter, sizes in centimetres"></div>
+      </div>
+      <div id="top" class="stage">
+        <div class="group" id="top-tools">
+          <button id="zoom-out" type="button" aria-label="Zoom out">−</button>
+          <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
+          <button id="fit" type="button">Fit</button>
+        </div>
+      </div>
+    </section>
+    <section class="view view-iso" aria-label="3D view">
+      <div class="bar-top">
+        <div class="group">
+          <button id="turn-left" type="button">Turn left</button>
+          <button id="turn-right" type="button">Turn right</button>
+        </div>
+        <button id="iso-fit" type="button">Fit</button>
+      </div>
+      <div id="iso" class="stage"></div>
+    </section>
+  </main>
+  <aside id="panel" aria-label="Settings"></aside>
+  <p id="message" role="status" hidden></p>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

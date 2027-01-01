@@ -1,0 +1,385 @@
+import { cm, s } from './dom.ts'
+import {
+  GRID, bounds, contains, corners, dirOf, footprint, isInside, isSquare, overlaps, rayDistance, snapShift, snapValue, toLocal, toWorld,
+} from './geometry.ts'
+import { LIMITS, clamp, copyPlanter, newPlanter, stockFor, type Box, type Planter, type Point } from './model.ts'
+import { type Selection, store } from './store.ts'
+
+const SNAP_PX = 9
+
+type Drag =
+  | { kind: 'move'; grab: Point; start: Box; moved: boolean; copyOf?: string }
+  | { kind: 'size'; ex: -1 | 0 | 1; ey: -1 | 0 | 1; start: Box }
+  | { kind: 'pan'; from: Point; view: View; moved: boolean }
+
+interface View { x: number; y: number; scale: number } // mm at the top-left corner, mm per pixel
+
+export function planterWarning(planter: Planter): string | null {
+  const shape = corners(planter)
+  const { site, planters } = store.plan
+  const hit = [
+    ...planters.filter((p) => p.id !== planter.id).map((p) => ({ name: p.name, shape: corners(p) })),
+    ...site.items.map((i) => ({ name: i.name, shape: footprint(i) })),
+  ].find((o) => overlaps(shape, o.shape))
+  if (hit) return `Overlaps ${hit.name}`
+  return isInside(site.outline, planter) ? null : 'Outside the area'
+}
+
+export class TopView {
+  /** Fixed items only move while the area is being edited, so they can't be nudged by accident. */
+  areaUnlocked = false
+  private host: HTMLElement
+  private svg: SVGSVGElement
+  private view: View = { x: 0, y: 0, scale: 10 }
+  private drag: Drag | null = null
+  /** Whether the view still shows the whole plan, so it should follow the window size. */
+  private following = true
+
+  constructor(host: HTMLElement) {
+    this.host = host
+    this.svg = s('svg', { class: 'plan', role: 'application', 'aria-label': 'Plan seen from above. Arrow keys move the selected planter, R turns it.', tabindex: 0 })
+    host.append(this.svg)
+    this.svg.addEventListener('pointerdown', (e) => this.down(e))
+    this.svg.addEventListener('pointermove', (e) => this.move(e))
+    this.svg.addEventListener('pointerup', () => this.up())
+    this.svg.addEventListener('pointercancel', () => { store.cancel(); this.drag = null })
+    this.svg.addEventListener('wheel', (e) => {
+      e.preventDefault()
+      const step = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY
+      this.zoom(Math.exp(clamp(step, [-60, 60]) * 0.006), e)
+    }, { passive: false })
+    new ResizeObserver(() => {
+      if (this.following) this.fit()
+      else this.draw()
+    }).observe(host)
+    store.onChange(() => this.draw())
+    const showCopy = (e: KeyboardEvent) => this.svg.classList.toggle('copying', e.altKey)
+    addEventListener('keydown', showCopy)
+    addEventListener('keyup', showCopy)
+    addEventListener('blur', () => this.svg.classList.remove('copying'))
+  }
+
+  fit() {
+    const { clientWidth: w, clientHeight: ht } = this.host
+    if (!w || !ht) return
+    const all = [...store.plan.site.outline, ...store.plan.site.items.flatMap(footprint), ...store.plan.planters.flatMap(corners)]
+    const b = bounds(all)
+    const pad = 56
+    const scale = Math.max((b.x1 - b.x0) / Math.max(50, w - 2 * pad), (b.y1 - b.y0) / Math.max(50, ht - 2 * pad), 0.2)
+    this.view = { scale, x: (b.x0 + b.x1) / 2 - (w * scale) / 2, y: (b.y0 + b.y1) / 2 - (ht * scale) / 2 }
+    this.following = true
+    this.draw()
+  }
+
+  zoom(factor: number, at?: { clientX: number; clientY: number }) {
+    const r = this.svg.getBoundingClientRect()
+    const px = at ? at.clientX - r.left : r.width / 2
+    const py = at ? at.clientY - r.top : r.height / 2
+    this.following = false
+    const scale = clamp(this.view.scale * factor, [0.3, 200])
+    this.view = { scale, x: this.view.x + px * (this.view.scale - scale), y: this.view.y + py * (this.view.scale - scale) }
+    this.draw()
+  }
+
+  /** Starts dragging a new planter in from the palette. Dropping it outside the plan cancels. */
+  dragIn(length: number, width: number, e: PointerEvent) {
+    const button = e.currentTarget as HTMLElement
+    button.setPointerCapture(e.pointerId)
+    let placed = false
+    const inside = (ev: PointerEvent) => {
+      const r = this.svg.getBoundingClientRect()
+      return ev.clientX > r.left && ev.clientX < r.right && ev.clientY > r.top && ev.clientY < r.bottom
+    }
+    const move = (ev: PointerEvent) => {
+      const p = this.at(ev)
+      if (!placed) {
+        if (!inside(ev)) return
+        placed = true
+        store.begin()
+        const planter = newPlanter(store.plan, p.x, p.y, length, width)
+        store.update((plan) => plan.planters.push(planter))
+        store.select({ type: 'planter', id: planter.id })
+        this.drag = { kind: 'move', grab: p, start: planter, moved: true }
+      }
+      this.applyMove(p)
+    }
+    const stop = (ev: PointerEvent) => {
+      button.removeEventListener('pointermove', move)
+      button.removeEventListener('pointerup', stop)
+      button.removeEventListener('pointercancel', stop)
+      this.drag = null
+      if (!placed) return
+      if (ev.type === 'pointerup' && inside(ev)) store.end()
+      else store.cancel()
+    }
+    button.addEventListener('pointermove', move)
+    button.addEventListener('pointerup', stop)
+    button.addEventListener('pointercancel', stop)
+  }
+
+  /** Adds a planter without dragging: in the first free spot, or the middle if there is none. */
+  addAnywhere(length: number, width: number) {
+    const b = bounds(store.plan.site.outline)
+    const planter = newPlanter(store.plan, 0, 0, length, width)
+    const free = () => {
+      for (let y = b.y0 + width / 2; y <= b.y1 - width / 2; y += 2 * GRID) {
+        for (let x = b.x0 + length / 2; x <= b.x1 - length / 2; x += 2 * GRID) {
+          Object.assign(planter, { x, y })
+          if (!planterWarning(planter)) return true
+        }
+      }
+      return false
+    }
+    if (!free()) Object.assign(planter, { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 })
+    store.update((plan) => plan.planters.push(planter))
+    store.select({ type: 'planter', id: planter.id })
+  }
+
+  private at(e: { clientX: number; clientY: number }): Point {
+    const r = this.svg.getBoundingClientRect()
+    return { x: this.view.x + (e.clientX - r.left) * this.view.scale, y: this.view.y + (e.clientY - r.top) * this.view.scale }
+  }
+
+  private down(e: PointerEvent) {
+    if (e.button !== 0 && e.button !== 1) return
+    if (this.drag) return
+    const target = e.target as Element
+    const handle = target.closest<SVGElement>('[data-ex]')
+    const body = target.closest<SVGElement>('[data-id]')
+    this.svg.setPointerCapture(e.pointerId)
+    this.svg.focus({ preventScroll: true })
+    if (handle && store.selected && e.button === 0) {
+      store.begin()
+      this.drag = { kind: 'size', ex: Number(handle.dataset.ex) as 0, ey: Number(handle.dataset.ey) as 0, start: store.selected }
+      return
+    }
+    if (body && e.button === 0) {
+      store.select({ type: body.dataset.type as 'planter' | 'item', id: body.dataset.id! })
+      if (store.planter || this.areaUnlocked) {
+        store.begin()
+        const original = store.planter
+        if (e.altKey && original) {
+          // Option-drag leaves the original in place and moves a copy.
+          const copy = copyPlanter(store.plan, original)
+          store.update((plan) => plan.planters.push(copy))
+          store.select({ type: 'planter', id: copy.id })
+          this.drag = { kind: 'move', grab: this.at(e), start: copy, moved: false, copyOf: original.id }
+        } else this.drag = { kind: 'move', grab: this.at(e), start: store.selected!, moved: false }
+        return
+      }
+    }
+    this.drag = { kind: 'pan', from: { x: e.clientX, y: e.clientY }, view: this.view, moved: !!body }
+  }
+
+  private move(e: PointerEvent) {
+    const d = this.drag
+    if (!d) return
+    if (d.kind === 'pan') {
+      const dx = e.clientX - d.from.x
+      const dy = e.clientY - d.from.y
+      if (Math.hypot(dx, dy) > 3) d.moved = true
+      if (d.moved) this.following = false
+      this.view = { ...d.view, x: d.view.x - dx * d.view.scale, y: d.view.y - dy * d.view.scale }
+      this.draw()
+    } else if (d.kind === 'move') this.applyMove(this.at(e))
+    else this.applySize(d, this.at(e))
+  }
+
+  private up() {
+    const d = this.drag
+    this.drag = null
+    if (!d) return
+    if (d.kind === 'pan') { if (!d.moved) store.select(null) }
+    else if (d.kind === 'move' && d.copyOf && !d.moved) {
+      // Only a click: don't leave a copy hidden on top of the original.
+      store.cancel()
+      store.select({ type: 'planter', id: d.copyOf })
+    } else store.end()
+  }
+
+  /** Lines worth snapping to: the outline's corners and the edges of everything else. */
+  private lines(id: string) {
+    const { site, planters } = store.plan
+    const boxes = [...planters.filter((p) => p.id !== id).map(corners), ...site.items.filter((i) => i.id !== id).map(footprint)].map(bounds)
+    return {
+      x: [...site.outline.map((p) => p.x), ...boxes.flatMap((b) => [b.x0, b.x1])],
+      y: [...site.outline.map((p) => p.y), ...boxes.flatMap((b) => [b.y0, b.y1])],
+    }
+  }
+
+  private applyMove(p: Point) {
+    const d = this.drag
+    if (d?.kind !== 'move') return
+    const dx = p.x - d.grab.x
+    const dy = p.y - d.grab.y
+    // A click shouldn't shift anything, so wait for a real drag.
+    if (!d.moved && Math.hypot(dx, dy) < 4 * this.view.scale) return
+    d.moved = true
+    const next = { ...d.start, x: d.start.x + dx, y: d.start.y + dy }
+    const b = bounds(corners(next))
+    const reach = SNAP_PX * this.view.scale
+    const lines = this.lines(d.start.id)
+    store.edit((box) => {
+      box.x = half(next.x + snapShift(b.x0, b.x1, lines.x, reach))
+      box.y = half(next.y + snapShift(b.y0, b.y1, lines.y, reach))
+    })
+  }
+
+  private applySize(d: Extract<Drag, { kind: 'size' }>, p: Point) {
+    const { start, ex, ey } = d
+    const local = toLocal(start, p)
+    const dir = dirOf(start.rot)
+    const lines = this.lines(start.id)
+    const reach = SNAP_PX * this.view.scale
+    const range = store.selection?.type === 'item' ? LIMITS.item : LIMITS.side
+
+    const resize = (size: number, sign: -1 | 0 | 1, along: number, axis: Point): [number, number] => {
+      if (!sign) return [size, 0]
+      let edge = along
+      if (isSquare(start.rot)) {
+        // Snap the edge where it lies on the plan, then bring it back to the planter's own frame.
+        const k = axis.x ? 'x' : 'y'
+        edge = (snapValue(start[k] + along * axis[k], lines[k], reach) - start[k]) * axis[k]
+      } else edge = sign * (Math.round((sign * along + size / 2) / GRID) * GRID - size / 2)
+      const next = Math.round(clamp(sign * edge + size / 2, range))
+      return [next, (sign * (next - size)) / 2]
+    }
+    const [length, mx] = resize(start.length, ex, local.x, dir)
+    const [width, my] = resize(start.width, ey, local.y, { x: -dir.y, y: dir.x })
+    const centre = toWorld(start, { x: mx, y: my })
+    store.edit((box) => Object.assign(box, { length, width, x: half(centre.x), y: half(centre.y) }))
+  }
+
+  private draw() {
+    const { clientWidth: w, clientHeight: ht } = this.host
+    if (!w || !ht) return
+    const { x, y, scale } = this.view
+    const k = scale // one screen pixel in plan units
+    this.svg.setAttribute('viewBox', `${x} ${y} ${w * k} ${ht * k}`)
+    const { site, planters } = store.plan
+    const sel = store.selected
+    const poly = (points: Point[]) => points.map((p) => `${p.x},${p.y}`).join(' ')
+
+    const grid = s('g', { class: 'grid' })
+    const step = [100, 500, 1000, 5000, 10000].find((g) => g / k >= 14) ?? 50000
+    for (let gx = Math.ceil(x / step) * step; gx < x + w * k; gx += step) grid.append(s('line', { x1: gx, x2: gx, y1: y, y2: y + ht * k, class: gx % 1000 ? null : 'major' }))
+    for (let gy = Math.ceil(y / step) * step; gy < y + ht * k; gy += step) grid.append(s('line', { y1: gy, y2: gy, x1: x, x2: x + w * k, class: gy % 1000 ? null : 'major' }))
+
+    const label = (at: Point, text: string, cls: string, turn = 0) =>
+      s('text', { class: cls, 'font-size': 13 * k, transform: `translate(${at.x} ${at.y}) rotate(${upright(turn)})`, 'text-anchor': 'middle', 'dominant-baseline': 'central', 'stroke-width': 4 * k }, text)
+
+    const outlineLabels = site.outline.map((a, i) => {
+      const b = site.outline[(i + 1) % site.outline.length]!
+      const len = Math.hypot(b.x - a.x, b.y - a.y)
+      if (len / k < 50) return null
+      const n = { x: (b.y - a.y) / len, y: (a.x - b.x) / len }
+      const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
+      const out = contains(site.outline, { x: mid.x + n.x, y: mid.y + n.y }) ? -1 : 1
+      // Clear of anything standing on the edge itself, such as a wall.
+      const push = 16 * k + Math.max(0, ...site.items.filter((it) => it.kind !== 'tree').map((it) => {
+        const t = footprint(it).map((p) => ({ off: ((p.x - mid.x) * n.x + (p.y - mid.y) * n.y) * out, along: ((p.x - mid.x) * (b.x - a.x) + (p.y - mid.y) * (b.y - a.y)) / len }))
+        const near = Math.min(...t.map((q) => q.off)) < 1 && Math.min(...t.map((q) => q.along)) < 0 && Math.max(...t.map((q) => q.along)) > 0
+        const far = Math.max(...t.map((q) => q.off))
+        return near && far < 1000 ? far : 0
+      }))
+      return label({ x: mid.x + n.x * out * push, y: mid.y + n.y * out * push }, `${cm(len)} cm`, 'dim', (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI)
+    })
+
+    const items = site.items.map((item) => {
+      const thin = Math.min(item.length, item.width) / k < 16
+      return s('g', { class: `item ${item.kind}${item.id === sel?.id ? ' selected' : ''}${this.areaUnlocked ? ' movable' : ''}`, 'data-id': item.id, 'data-type': 'item' },
+        s('polygon', { points: poly(footprint(item)) }),
+        thin ? null : label(item, item.name, 'name', item.length >= item.width ? item.rot : item.rot + 90))
+    })
+
+    const beds = planters.map((p) => this.drawPlanter(p, label, k))
+    this.svg.replaceChildren(
+      ...[grid, s('polygon', { class: 'outline', points: poly(site.outline) }), ...outlineLabels, ...items, ...beds].filter((n) => n !== null),
+      ...(sel && (store.planter || this.areaUnlocked) ? [this.drawHandles(sel, label, k)] : []),
+    )
+  }
+
+  private drawPlanter(p: Planter, label: (at: Point, t: string, c: string, turn?: number) => SVGTextElement, k: number) {
+    const plan = store.plan
+    const { length: L, width: W } = p
+    const T = p.rim ? stockFor(plan, 'rim').width : stockFor(plan, 'wall').thickness
+    const warning = planterWarning(p)
+    const inner = { l: Math.max(0, L - 2 * T), w: Math.max(0, W - 2 * T) }
+    const g = s('g', { transform: `translate(${p.x} ${p.y}) rotate(${p.rot})` },
+      s('rect', { class: 'timber', x: -L / 2, y: -W / 2, width: L, height: W }),
+      s('rect', { class: 'soil', x: -inner.l / 2, y: -inner.w / 2, width: inner.l, height: inner.w }))
+    if (p.hoops) {
+      for (let i = 0; i < p.hoops.count; i++) {
+        const hx = p.hoops.count === 1 ? 0 : -inner.l / 2 + 90 + ((inner.l - 180) * i) / (p.hoops.count - 1)
+        g.append(s('line', { class: 'hoop', x1: hx, x2: hx, y1: -inner.w / 2, y2: inner.w / 2, 'stroke-width': 2 * k }))
+      }
+    }
+    for (const side of p.trellis?.sides ?? []) {
+      const long = side === 'back' || side === 'front'
+      const sign = side === 'back' || side === 'left' ? -1 : 1
+      const off = 35
+      g.append(long
+        ? s('line', { class: 'trellis', x1: -L / 2, x2: L / 2, y1: sign * (W / 2 - off), y2: sign * (W / 2 - off), 'stroke-width': Math.max(40, 4 * k) })
+        : s('line', { class: 'trellis', y1: -W / 2, y2: W / 2, x1: sign * (L / 2 - off), x2: sign * (L / 2 - off), 'stroke-width': Math.max(40, 4 * k) }))
+    }
+    g.append(s('rect', { class: 'edge', x: -L / 2, y: -W / 2, width: L, height: W, 'stroke-width': (p.id === store.selection?.id ? 2.5 : 1.25) * k }))
+    const turn = L >= W ? p.rot : p.rot + 90
+    const fits = Math.max(L, W) / k > p.name.length * 7 + 12 && Math.min(L, W) / k > 20
+    return s('g', { class: `planter${warning ? ' bad' : ''}`, 'data-id': p.id, 'data-type': 'planter' },
+      s('title', null, warning ? `${p.name}: ${warning}` : p.name), g, fits ? label(p, p.name, 'name', turn) : null)
+  }
+
+  private drawHandles(box: Box, label: (at: Point, t: string, c: string, turn?: number) => SVGTextElement, k: number) {
+    const g = s('g', { class: 'handles' })
+    const d = dirOf(box.rot)
+    const L = box.length / 2
+    const W = box.width / 2
+
+    // Free space on each side, measured from the middle and level with every nearby corner,
+    // so a neighbour that only faces part of the side still counts.
+    if (isPlanterSelection(store.selection)) {
+      const shapes = [store.plan.site.outline, ...store.plan.site.items.map(footprint), ...store.plan.planters.filter((p) => p.id !== box.id).map(corners)]
+      for (const [ux, uy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+        const dir = { x: ux * d.x - uy * d.y, y: ux * d.y + uy * d.x }
+        const reach = ux ? W : L
+        const levels = shapes.flat().flatMap((p) => {
+          const q = toLocal(box, p)
+          const along = (ux ? q.y : q.x)
+          return [(along - 2) / reach, (along + 2) / reach]
+        })
+        const found = [0, -0.98, 0.98, ...levels].filter((t) => Math.abs(t) < 1).flatMap((t) => {
+          const from = toWorld(box, { x: ux * L + Math.abs(uy) * t * L, y: uy * W + Math.abs(ux) * t * W })
+          const gap = rayDistance(from, dir, shapes)
+          return gap === null ? [] : [{ from, gap }]
+        }).sort((a, b) => Math.round(a.gap) - Math.round(b.gap))[0]
+        if (!found || found.gap / k < 44) continue
+        const to = { x: found.from.x + dir.x * found.gap, y: found.from.y + dir.y * found.gap }
+        g.append(s('line', { class: 'gap', x1: found.from.x, y1: found.from.y, x2: to.x, y2: to.y, 'stroke-width': k, 'stroke-dasharray': `${4 * k} ${3 * k}` }),
+          label({ x: (found.from.x + to.x) / 2, y: (found.from.y + to.y) / 2 }, cm(found.gap), 'dim gapdim'))
+      }
+    }
+
+    const hs = 10 * k
+    for (const ex of [-1, 0, 1] as const) {
+      for (const ey of [-1, 0, 1] as const) {
+        if (!ex && !ey) continue
+        const at = toWorld(box, { x: ex * L, y: ey * W })
+        const angle = (Math.round(((Math.atan2(ey * (ex ? 1 : 1), ex) * 180) / Math.PI + box.rot) / 45) * 45 + 720) % 180
+        const cursor = ['ew-resize', 'nwse-resize', 'ns-resize', 'nesw-resize'][angle / 45]
+        g.append(s('g', { 'data-ex': ex, 'data-ey': ey, style: `cursor:${cursor}`, transform: `translate(${at.x} ${at.y}) rotate(${box.rot})` },
+          s('rect', { class: 'hit', x: -hs * 1.2, y: -hs * 1.2, width: hs * 2.4, height: hs * 2.4 }),
+          s('rect', { class: 'handle', x: -hs / 2, y: -hs / 2, width: hs, height: hs, 'stroke-width': 1.5 * k })))
+      }
+    }
+    const inset = 16 * k
+    if (box.length / k > 70 && box.width / k > 60) g.append(label(toWorld(box, { x: 0, y: W - inset }), cm(box.length), 'dim size', box.rot))
+    if (box.width / k > 70 && box.length / k > 110) g.append(label(toWorld(box, { x: -L + inset, y: 0 }), cm(box.width), 'dim size', box.rot + 90))
+    return g
+  }
+}
+
+const isPlanterSelection = (sel: Selection) => sel?.type === 'planter'
+/** Centres may sit on half millimetres, when a length is odd. */
+const half = (n: number) => Math.round(n * 2) / 2
+/** Keeps text from being upside down. */
+const upright = (deg: number) => { const a = ((deg % 180) + 180) % 180; return a > 90 ? a - 180 : a === 90 ? -90 : a }
