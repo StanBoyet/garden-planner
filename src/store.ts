@@ -13,6 +13,8 @@ class Store {
   selection: Selection = null
   /** Set while dragging: many small changes that undo as one. */
   private before: Plan | null = null
+  /** A plan opened from a link. It isn't saved over the visitor's own plan until they change it. */
+  private shared: Plan | null = null
   private undoStack: Plan[] = []
   private redoStack: Plan[] = []
   private listeners: Listener[] = []
@@ -30,6 +32,7 @@ class Store {
 
   get canUndo() { return this.undoStack.length > 0 }
   get canRedo() { return this.redoStack.length > 0 }
+  get showsShared() { return this.plan === this.shared }
   get dragging() { return this.before !== null }
 
   get planter(): Planter | undefined {
@@ -95,7 +98,9 @@ class Store {
   }
 
   /** Replaces the whole plan, for example with an opened file. Can be undone. */
-  open(plan: Plan) {
+  open(plan: Plan, shared = false) {
+    this.save()
+    this.shared = shared ? plan : null
     this.before = null
     this.remember(this.plan)
     this.plan = plan
@@ -117,8 +122,10 @@ class Store {
   }
 
   private save() {
+    const plan = this.before ?? this.plan
+    if (plan === this.shared) return
     // A full or blocked localStorage must not stop the app: files still work.
-    try { localStorage.setItem(KEY, serializePlan(this.before ?? this.plan)) } catch { /* see above */ }
+    try { localStorage.setItem(KEY, serializePlan(plan)) } catch { /* see above */ }
   }
 }
 

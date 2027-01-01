@@ -1,6 +1,6 @@
 # Garden planner
 
-Lay out wooden planters on a plan of your garden, see them from above and in 3D, and get a shopping and cutting list with the least offcuts. Runs entirely in the browser. Plans are saved as `.garden.json` files.
+Lay out wooden planters on a plan of your garden, see them from above and in 3D, and get a shopping and cutting list with the least offcuts. Runs entirely in the browser. Plans are saved as `.garden.json` files, or shared as a link that holds the whole plan.
 
     npm install
     npm run dev

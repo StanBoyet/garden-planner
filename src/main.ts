@@ -2,6 +2,7 @@ import './style.css'
 import { h } from './dom.ts'
 import { PlanFileError, downloadPlan, parsePlan } from './file.ts'
 import { IsoView } from './iso-view.ts'
+import { isPlanHash, planFromHash, planToHash } from './link.ts'
 import { examplePlan } from './model.ts'
 import { Panel, deleteSelected, duplicateSelected, turnSelected } from './panel.ts'
 import { store } from './store.ts'
@@ -99,6 +100,41 @@ async function openFile(file: File | undefined) {
     say(`Could not open ${file.name}. ${error instanceof PlanFileError ? error.message : 'The file could not be read.'}`, true)
   }
 }
+
+// Links
+const shareLink = async () => location.origin + location.pathname + (await planToHash(store.plan))
+
+byId('share').onclick = async () => {
+  const link = shareLink()
+  try {
+    // Safari only allows copying straight from the click, so hand it the promise.
+    await navigator.clipboard.write([new ClipboardItem({ 'text/plain': link.then((t) => new Blob([t], { type: 'text/plain' })) })])
+    say('Link copied. It holds the plan as it is now, so send a new one after changes.')
+  } catch {
+    history.replaceState(null, '', await link)
+    say('The browser blocked copying. The link is now in the address bar, so copy it from there.', true)
+  }
+}
+
+async function openLink() {
+  const hash = location.hash
+  if (!isPlanHash(hash)) return
+  try {
+    const plan = await planFromHash(hash)
+    if (JSON.stringify(plan) === JSON.stringify(store.plan)) return
+    store.open(plan, true)
+    top.fit()
+    iso?.fit()
+    say('Opened a shared plan. Undo brings yours back. Changing this one replaces yours.')
+  } catch (error) {
+    if (!(error instanceof PlanFileError)) console.error(error)
+    say(`Could not open the shared plan. ${error instanceof PlanFileError ? error.message : ''}`, true)
+  }
+}
+addEventListener('hashchange', () => void openLink())
+// Once the plan differs from the link, a reload should show the visitor's version, not the link's.
+store.onChange(() => { if (isPlanHash(location.hash) && !store.showsShared) history.replaceState(null, '', location.pathname) })
+void openLink()
 
 const hasFiles = (e: DragEvent) => e.dataTransfer?.types.includes('Files')
 addEventListener('dragover', (e) => { if (hasFiles(e)) { e.preventDefault(); document.body.classList.add('dropping') } })
