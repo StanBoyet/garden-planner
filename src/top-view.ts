@@ -1,4 +1,4 @@
-import { cm, s } from './dom.ts'
+import { HOLD, cm, s } from './dom.ts'
 import {
   GRID, bounds, contains, corners, dirOf, footprint, isInside, isSquare, overlaps, rayDistance, snapShift, snapValue, toLocal, toWorld,
 } from './geometry.ts'
@@ -9,8 +9,9 @@ const SNAP_PX = 9
 
 type Drag =
   | { kind: 'move'; grab: Point; start: Box; moved: boolean; copyOf?: string }
-  | { kind: 'size'; ex: -1 | 0 | 1; ey: -1 | 0 | 1; start: Box }
-  | { kind: 'pan'; from: Point; view: View; moved: boolean }
+  | { kind: 'size'; ex: -1 | 0 | 1; ey: -1 | 0 | 1; start: Box; off: Point }
+  | { kind: 'pan'; from: Point; view: View; moved: boolean; tap: Selection }
+  | { kind: 'pinch'; mid: Point; apart: number; view: View }
 
 interface View { x: number; y: number; scale: number } // mm at the top-left corner, mm per pixel
 
@@ -30,12 +31,19 @@ export class TopView {
   areaUnlocked = false
   /** Called on a right-click on a planter or fixed thing. */
   onMenu: (target: NonNullable<Selection>, x: number, y: number) => void = () => {}
+  /** Pixels to keep free around the plan when it is fitted, for labels and for buttons lying over it. */
+  insets = () => ({ top: 56, right: 56, bottom: 56, left: 56 })
   private host: HTMLElement
   private svg: SVGSVGElement
   private view: View = { x: 0, y: 0, scale: 10 }
   private drag: Drag | null = null
   /** Whether the view still shows the whole plan, so it should follow the window size. */
   private following = true
+  private size = { w: 0, h: 0 }
+  /** Whether the last pointer was a finger: handles are larger then, and only the selection can be dragged. */
+  private touch = matchMedia('(pointer: coarse)').matches
+  private fingers = new Map<number, Point>()
+  private hold = 0
 
   constructor(host: HTMLElement) {
     this.host = host
@@ -43,8 +51,8 @@ export class TopView {
     host.append(this.svg)
     this.svg.addEventListener('pointerdown', (e) => this.down(e))
     this.svg.addEventListener('pointermove', (e) => this.move(e))
-    this.svg.addEventListener('pointerup', () => this.up())
-    this.svg.addEventListener('pointercancel', () => { store.cancel(); this.drag = null })
+    this.svg.addEventListener('pointerup', (e) => this.up(e))
+    this.svg.addEventListener('pointercancel', (e) => { clearTimeout(this.hold); this.fingers.delete(e.pointerId); store.cancel(); this.drag = null })
     this.svg.addEventListener('contextmenu', (e) => this.menu(e))
     this.svg.addEventListener('wheel', (e) => {
       e.preventDefault()
@@ -52,8 +60,15 @@ export class TopView {
       this.zoom(Math.exp(clamp(step, [-60, 60]) * 0.006), e)
     }, { passive: false })
     new ResizeObserver(() => {
-      if (this.following) this.fit()
-      else this.draw()
+      const old = this.size
+      this.size = { w: host.clientWidth, h: host.clientHeight }
+      if (this.following) return this.fit()
+      if (!this.size.w || !this.size.h) { this.size = old; return }
+      // Keep the middle in the middle, and the selection in sight.
+      const k = this.view.scale
+      if (old.w) this.view = { ...this.view, x: this.view.x + ((old.w - this.size.w) * k) / 2, y: this.view.y + ((old.h - this.size.h) * k) / 2 }
+      this.reveal()
+      this.draw()
     }).observe(host)
     store.onChange(() => this.draw())
     const showCopy = (e: KeyboardEvent) => this.svg.classList.toggle('copying', e.altKey)
@@ -67,11 +82,26 @@ export class TopView {
     if (!w || !ht) return
     const all = [...store.plan.site.outline, ...store.plan.site.items.flatMap(footprint), ...store.plan.planters.flatMap(corners)]
     const b = bounds(all)
-    const pad = 56
-    const scale = Math.max((b.x1 - b.x0) / Math.max(50, w - 2 * pad), (b.y1 - b.y0) / Math.max(50, ht - 2 * pad), 0.2)
-    this.view = { scale, x: (b.x0 + b.x1) / 2 - (w * scale) / 2, y: (b.y0 + b.y1) / 2 - (ht * scale) / 2 }
+    const i = this.insets()
+    const scale = Math.max((b.x1 - b.x0) / Math.max(50, w - i.left - i.right), (b.y1 - b.y0) / Math.max(50, ht - i.top - i.bottom), 0.2)
+    this.view = { scale, x: (b.x0 + b.x1) / 2 - ((w + i.left - i.right) * scale) / 2, y: (b.y0 + b.y1) / 2 - ((ht + i.top - i.bottom) * scale) / 2 }
     this.following = true
     this.draw()
+  }
+
+  /** Moves the view just enough to bring the selection out from under the edges and buttons. */
+  private reveal() {
+    const box = store.selected
+    if (!box) return
+    const b = bounds('kind' in box ? footprint(box) : corners(box))
+    const i = this.insets()
+    const { x, y, scale } = this.view
+    const shift = (from: number, to: number, lo: number, hi: number) => (to - from > hi - lo ? 0 : from < lo ? from - lo : to > hi ? to - hi : 0)
+    const dx = shift(b.x0, b.x1, x + i.left * scale, x + (this.host.clientWidth - i.right) * scale)
+    const dy = shift(b.y0, b.y1, y + i.top * scale, y + (this.host.clientHeight - i.bottom) * scale)
+    if (!dx && !dy) return
+    this.view = { scale, x: x + dx, y: y + dy }
+    this.following = false
   }
 
   zoom(factor: number, at?: { clientX: number; clientY: number }) {
@@ -146,6 +176,8 @@ export class TopView {
   }
 
   private menu(e: MouseEvent) {
+    // Not every phone sends this for a long press, so fingers have their own timer.
+    if (this.fingers.size || (e as PointerEvent).pointerType === 'touch') return e.preventDefault()
     const body = (e.target as Element).closest<SVGElement>('[data-id]')
     // The keyboard's menu key has no pointer position, so it acts on the selection.
     const keyboard = e.button !== 2 && e.target === this.svg
@@ -153,9 +185,6 @@ export class TopView {
       : keyboard || (e.target as Element).closest('.handles') ? store.selection : null
     if (!target) return
     e.preventDefault()
-    // A long press on a touch screen has already started a drag.
-    store.cancel()
-    this.drag = null
     this.onMenu(target, e.clientX, e.clientY)
   }
 
@@ -163,19 +192,53 @@ export class TopView {
     // Control-click is a right-click on a Mac.
     if (e.ctrlKey && e.button === 0) return
     if (e.button !== 0 && e.button !== 1) return
+    clearTimeout(this.hold)
+    const touch = e.pointerType === 'touch'
+    if (touch !== this.touch) {
+      this.touch = touch
+      // Redrawing replaces what was pressed, so look it up again below.
+      this.draw()
+    }
+    if (touch) {
+      this.fingers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+      this.svg.setPointerCapture(e.pointerId)
+      if (this.fingers.size === 2) {
+        // A second finger means zooming, so put back whatever the first one was moving.
+        store.cancel()
+        this.drag = { kind: 'pinch', ...this.spread(), view: this.view }
+      }
+      if (this.fingers.size > 1) return
+    }
     if (this.drag) return
-    const target = e.target as Element
+    const target = (e.target as Element).isConnected ? e.target as Element : document.elementFromPoint(e.clientX, e.clientY) ?? this.svg
     const handle = target.closest<SVGElement>('[data-ex]')
     const body = target.closest<SVGElement>('[data-id]')
     this.svg.setPointerCapture(e.pointerId)
-    this.svg.focus({ preventScroll: true })
+    // Focus is for the arrow keys. A finger only needs the on-screen keyboard to go away.
+    if (touch) (document.activeElement as HTMLElement | null)?.blur()
+    else this.svg.focus({ preventScroll: true })
+    const pressed: Selection = body ? { type: body.dataset.type as 'planter' | 'item', id: body.dataset.id! } : handle ? store.selection : null
+    if (touch && pressed) {
+      this.hold = window.setTimeout(() => {
+        store.cancel()
+        this.drag = null
+        this.onMenu(pressed, e.clientX, e.clientY)
+      }, HOLD.time)
+    }
     if (handle && store.selected && e.button === 0) {
       store.begin()
-      this.drag = { kind: 'size', ex: Number(handle.dataset.ex) as 0, ey: Number(handle.dataset.ey) as 0, start: store.selected }
+      const start = store.selected
+      const ex = Number(handle.dataset.ex) as 0
+      const ey = Number(handle.dataset.ey) as 0
+      // Where it was grabbed, seen from the handle's middle, so the edge doesn't jump to the pointer.
+      const p = this.at(e)
+      const middle = toWorld(start, { x: (ex * start.length) / 2, y: (ey * start.width) / 2 })
+      this.drag = { kind: 'size', ex, ey, start, off: { x: p.x - middle.x, y: p.y - middle.y } }
       return
     }
-    if (body && e.button === 0) {
-      store.select({ type: body.dataset.type as 'planter' | 'item', id: body.dataset.id! })
+    // With a finger, a planter has to be picked before it can be dragged. Otherwise moving around the plan would shift things.
+    if (body && e.button === 0 && !(touch && pressed?.id !== store.selection?.id)) {
+      store.select(pressed)
       if (store.planter || (this.areaUnlocked && !store.locked)) {
         store.begin()
         const original = store.planter
@@ -189,28 +252,61 @@ export class TopView {
         return
       }
     }
-    this.drag = { kind: 'pan', from: { x: e.clientX, y: e.clientY }, view: this.view, moved: !!body }
+    this.drag = { kind: 'pan', from: { x: e.clientX, y: e.clientY }, view: this.view, moved: !!body && !touch, tap: pressed }
+  }
+
+  /** The middle of two fingers on the plan, in pixels, and how far apart they are. */
+  private spread() {
+    const [a, b] = [...this.fingers.values()] as [Point, Point]
+    const r = this.svg.getBoundingClientRect()
+    return { mid: { x: (a.x + b.x) / 2 - r.left, y: (a.y + b.y) / 2 - r.top }, apart: Math.max(20, Math.hypot(a.x - b.x, a.y - b.y)) }
   }
 
   private move(e: PointerEvent) {
+    const finger = this.fingers.get(e.pointerId)
+    if (finger) this.fingers.set(e.pointerId, { x: e.clientX, y: e.clientY })
     const d = this.drag
     if (!d) return
-    if (d.kind === 'pan') {
+    if (d.kind === 'pinch') {
+      if (!finger || this.fingers.size < 2) return
+      const { mid, apart } = this.spread()
+      const scale = clamp((d.view.scale * d.apart) / apart, [0.3, 200])
+      this.view = { scale, x: d.view.x + d.mid.x * d.view.scale - mid.x * scale, y: d.view.y + d.mid.y * d.view.scale - mid.y * scale }
+      this.following = false
+      this.draw()
+    } else if (d.kind === 'pan') {
       const dx = e.clientX - d.from.x
       const dy = e.clientY - d.from.y
-      if (Math.hypot(dx, dy) > 3) d.moved = true
-      if (d.moved) this.following = false
+      if (Math.hypot(dx, dy) > (this.touch ? HOLD.slack : 3)) d.moved = true
+      if (!d.moved) return
+      clearTimeout(this.hold)
+      this.following = false
       this.view = { ...d.view, x: d.view.x - dx * d.view.scale, y: d.view.y - dy * d.view.scale }
       this.draw()
     } else if (d.kind === 'move') this.applyMove(this.at(e))
-    else this.applySize(d, this.at(e))
+    else {
+      if (Math.hypot(e.movementX, e.movementY) > 2) clearTimeout(this.hold)
+      this.applySize(d, this.at(e))
+    }
   }
 
-  private up() {
+  private up(e: PointerEvent) {
+    clearTimeout(this.hold)
+    this.fingers.delete(e.pointerId)
     const d = this.drag
+    if (d?.kind === 'pinch') {
+      const left = [...this.fingers.values()]
+      if (left.length > 1) this.drag = { kind: 'pinch', ...this.spread(), view: this.view }
+      else this.drag = left[0] ? { kind: 'pan', from: left[0], view: this.view, moved: true, tap: null } : null
+      return
+    }
     this.drag = null
     if (!d) return
-    if (d.kind === 'pan') { if (!d.moved) store.select(null) }
+    if (d.kind === 'pan') {
+      if (d.moved) return
+      store.select(d.tap)
+      if (d.tap) { this.reveal(); this.draw() }
+    }
     else if (d.kind === 'move' && d.copyOf && !d.moved) {
       // Only a click: don't leave a copy hidden on top of the original.
       store.cancel()
@@ -234,8 +330,9 @@ export class TopView {
     const dx = p.x - d.grab.x
     const dy = p.y - d.grab.y
     // A click shouldn't shift anything, so wait for a real drag.
-    if (!d.moved && Math.hypot(dx, dy) < 4 * this.view.scale) return
+    if (!d.moved && Math.hypot(dx, dy) < (this.touch ? HOLD.slack : 4) * this.view.scale) return
     d.moved = true
+    clearTimeout(this.hold)
     const next = { ...d.start, x: d.start.x + dx, y: d.start.y + dy }
     const b = bounds(corners(next))
     const reach = SNAP_PX * this.view.scale
@@ -248,7 +345,7 @@ export class TopView {
 
   private applySize(d: Extract<Drag, { kind: 'size' }>, p: Point) {
     const { start, ex, ey } = d
-    const local = toLocal(start, p)
+    const local = toLocal(start, { x: p.x - d.off.x, y: p.y - d.off.y })
     const dir = dirOf(start.rot)
     const lines = this.lines(start.id)
     const reach = SNAP_PX * this.view.scale
@@ -386,15 +483,20 @@ export class TopView {
       }
     }
 
-    const hs = 10 * k
+    const hs = (this.touch ? 14 : 10) * k
+    // A finger gets a large target that lies mostly outside the box, so the box itself can still be dragged.
+    const reach = (e: number): [number, number] => (!this.touch ? [-hs * 1.2, hs * 2.4] : e ? [(e > 0 ? -12 : -32) * k, 44 * k] : [-22 * k, 44 * k])
     for (const ex of [-1, 0, 1] as const) {
       for (const ey of [-1, 0, 1] as const) {
         if (!ex && !ey) continue
+        if (this.touch && ((!ex && box.length / k < 110) || (!ey && box.width / k < 110))) continue
+        const [hx, hw] = reach(ex)
+        const [hy, hh] = reach(ey)
         const at = toWorld(box, { x: ex * L, y: ey * W })
         const angle = (Math.round(((Math.atan2(ey * (ex ? 1 : 1), ex) * 180) / Math.PI + box.rot) / 45) * 45 + 720) % 180
         const cursor = ['ew-resize', 'nwse-resize', 'ns-resize', 'nesw-resize'][angle / 45]
         g.append(s('g', { 'data-ex': ex, 'data-ey': ey, style: `cursor:${cursor}`, transform: `translate(${at.x} ${at.y}) rotate(${box.rot})` },
-          s('rect', { class: 'hit', x: -hs * 1.2, y: -hs * 1.2, width: hs * 2.4, height: hs * 2.4 }),
+          s('rect', { class: 'hit', x: hx, y: hy, width: hw, height: hh }),
           s('rect', { class: 'handle', x: -hs / 2, y: -hs / 2, width: hs, height: hs, 'stroke-width': 1.5 * k })))
       }
     }

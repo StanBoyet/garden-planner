@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Garden planner</title>
   <meta name="description" content="Lay out wooden planters on a plan of your garden, see them in 3D, and get a cutting list with the least offcuts.">
   <meta property="og:type" content="website">
@@ -22,12 +22,13 @@
 <body>
   <header>
     <h1>Garden planner</h1>
-    <input id="name" aria-label="Plan name" maxlength="60" autocomplete="off">
+    <input id="name" aria-label="Plan name" maxlength="60" autocomplete="off" enterkeyhint="done">
     <div class="group">
-      <button id="undo" type="button">Undo</button>
-      <button id="redo" type="button">Redo</button>
+      <button id="undo" type="button" aria-label="Undo"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4 3.5 8.5 8 13M4 8.5h10a6 6 0 0 1 0 12H8"/></svg><span>Undo</span></button>
+      <button id="redo" type="button" aria-label="Redo"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m16 4 4.5 4.5L16 13m4-4.5H10a6 6 0 0 0 0 12h6"/></svg><span>Redo</span></button>
+      <button id="more" type="button" aria-haspopup="menu">File</button>
     </div>
-    <div class="group">
+    <div class="group files">
       <button id="new" type="button">New</button>
       <button id="open" type="button">Open</button>
       <button id="share" type="button">Copy link</button>
@@ -63,6 +64,7 @@
       <div id="iso" class="stage"></div>
     </section>
   </main>
+  <div id="selection" role="group" aria-label="Selection" hidden></div>
   <aside id="panel" aria-label="Settings"></aside>
   <p id="message" role="status" hidden></p>
   <script type="module" src="/src/main.ts"></script>

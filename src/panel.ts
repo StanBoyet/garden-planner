@@ -1,5 +1,5 @@
 import { type Board, type Cut, type GroupResult, canMinimiseCost, cutGroups } from './cuts.ts'
-import { cm, h, metres } from './dom.ts'
+import { cm, compact, h, metres } from './dom.ts'
 import { bounds } from './geometry.ts'
 import {
   ITEM_KINDS, LIMITS, OPTIONS, REACH, ROLES, SIDES, clamp, copyPlanter, newId, squares, stockFor, wallHeight, type Planter, type Role, type SiteItem,
@@ -19,6 +19,11 @@ export class Panel {
   private tab: Tab = 'planter'
   private body = h('div', { class: 'panel-body', role: 'tabpanel' })
   private tabs = h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Settings' })
+  private title = h('h2')
+  /** On a phone the settings are a sheet over the plan. These do nothing on a wide screen. */
+  readonly sheetBar = h('div', { class: 'sheet-bar' }, this.title, h('button', { type: 'button', onclick: () => this.openSheet(null) }, 'Close'))
+  readonly sheet = h('div', { class: 'sheet' }, this.sheetBar, this.body)
+  private opened: 'add' | 'panel' | null = null
   private worker: Worker | null = null
   private results: GroupResult[] | null = null
   private cutsKey = ''
@@ -29,7 +34,7 @@ export class Panel {
 
   constructor(host: HTMLElement, top: TopView) {
     this.top = top
-    host.append(this.tabs, this.body)
+    host.append(this.tabs, this.sheet)
     // Redrawing between pointer down and up would swallow the click, so wait for it.
     addEventListener('pointerdown', () => { this.pointerDown = true }, true)
     for (const type of ['pointerup', 'pointercancel']) addEventListener(type, () => setTimeout(() => { this.pointerDown = false; if (this.queued) this.queue() }), true)
@@ -42,6 +47,12 @@ export class Panel {
       this.queue()
     })
     this.render()
+  }
+
+  openSheet(what: 'add' | 'panel' | null) {
+    this.opened = what
+    document.body.dataset.sheet = what ?? ''
+    this.queue()
   }
 
   show(tab: Tab) {
@@ -63,8 +74,19 @@ export class Panel {
   private render() {
     const active = document.activeElement
     const key = active instanceof HTMLElement && (this.body.contains(active) || this.tabs.contains(active)) ? active.dataset.key : undefined
-    this.tabs.replaceChildren(...Object.entries(TABS).map(([id, name]) =>
-      h('button', { role: 'tab', 'aria-selected': String(id === this.tab), 'data-key': `tab-${id}`, onclick: () => { this.show(id as Tab); store.refresh() } }, name)))
+    const small = compact.matches
+    this.title.textContent = this.opened === 'add' ? 'Add a planter' : (this.tab === 'planter' && store.planter?.name) || TABS[this.tab]
+    this.tabs.replaceChildren(
+      ...(small ? [h('button', { role: 'tab', 'aria-selected': String(this.opened === 'add'), 'data-key': 'tab-add', onclick: () => this.openSheet(this.opened === 'add' ? null : 'add') }, 'Add')] : []),
+      ...Object.entries(TABS).map(([id, name]) => {
+        const current = id === this.tab && (!small || this.opened === 'panel')
+        return h('button', { role: 'tab', 'aria-selected': String(current), 'data-key': `tab-${id}`, onclick: () => {
+          if (small && current) return this.openSheet(null)
+          this.show(id as Tab)
+          this.openSheet('panel')
+          store.refresh()
+        } }, name)
+      }))
     const content = { planter: () => this.planterTab(), area: () => this.areaTab(), wood: () => this.woodTab(), cuts: () => this.cutsTab() }[this.tab]()
     const scroll = this.body.scrollTop
     this.body.replaceChildren(...content)
@@ -132,7 +154,7 @@ export class Panel {
     const p = store.planter
     if (!p) {
       const all = store.plan.planters
-      if (!all.length) return [h('p', { class: 'note' }, 'No planters yet. Drag one of the sizes above the plan onto it.')]
+      if (!all.length) return [h('p', { class: 'note' }, compact.matches ? 'No planters yet. Tap Add to choose a size.' : 'No planters yet. Drag one of the sizes above the plan onto it.')]
       return [
         h('p', { class: 'note' }, 'Pick a planter here or on the plan to change it.'),
         h('ul', { class: 'picks' }, ...all.map((q) => h('li', null,

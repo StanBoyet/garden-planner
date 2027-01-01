@@ -1,9 +1,10 @@
 import './style.css'
-import { h } from './dom.ts'
+import { compact, h } from './dom.ts'
 import { PlanFileError, downloadPlan, parsePlan } from './file.ts'
 import { IsoView } from './iso-view.ts'
 import { isPlanHash, planFromHash, planToHash } from './link.ts'
 import { showMenu } from './menu.ts'
+import { setUpMobile } from './mobile.ts'
 import { PRESETS, examplePlan, squares } from './model.ts'
 import { Panel, deleteSelected, duplicateSelected, turnSelected } from './panel.ts'
 import { store } from './store.ts'
@@ -27,6 +28,7 @@ if (iso) iso.onMenu = showMenu
 byId('palette').append(...PRESETS.map(([length, width]) => {
   const { along, across } = squares(length, width)
   let dragged = false
+  const add = () => { top.addAnywhere(length, width); panel.openSheet(null) }
   let from = { x: 0, y: 0 }
   return h('button', {
     type: 'button', title: `${along} × ${across} squares of about 30 cm. Drag onto the plan, or click to add.`,
@@ -35,8 +37,9 @@ byId('palette').append(...PRESETS.map(([length, width]) => {
       from = { x: e.clientX, y: e.clientY }
       top.dragIn(length, width, e)
     },
-    onpointermove: (e: PointerEvent) => { if (e.buttons && Math.hypot(e.clientX - from.x, e.clientY - from.y) > 5) dragged = true },
-    onclick: () => { if (!dragged) top.addAnywhere(length, width); dragged = false },
+    onpointermove: (e: PointerEvent) => { if (e.buttons && Math.hypot(e.clientX - from.x, e.clientY - from.y) > (e.pointerType === 'touch' ? 12 : 5)) dragged = true },
+    onpointerup: () => { if (dragged && store.planter) panel.openSheet(null) },
+    onclick: () => { if (!dragged) add(); dragged = false },
   }, h('i', { style: `width:${along * 5 + 4}px;height:${across * 5 + 4}px` }), `${length / 10} × ${width / 10}`)
 }))
 
@@ -46,12 +49,13 @@ nameInput.addEventListener('change', () => store.update((p) => { p.name = nameIn
 byId('undo').onclick = () => store.undo()
 byId('redo').onclick = () => store.redo()
 byId('save').onclick = () => downloadPlan(store.plan)
-byId('new').onclick = () => {
+const startNew = () => {
   const blank = examplePlan()
   const { stock, uses, settings, site } = store.plan
   store.open({ ...blank, name: 'My garden', planters: [], site, stock, uses, settings })
   say('New plan with the same area and wood. Undo brings the old one back.')
 }
+byId('new').onclick = startNew
 const picker = byId<HTMLInputElement>('file')
 byId('open').onclick = () => picker.click()
 picker.addEventListener('change', () => { void openFile(picker.files?.[0]); picker.value = '' })
@@ -107,7 +111,7 @@ async function openFile(file: File | undefined) {
 // Links
 const shareLink = async () => location.origin + location.pathname + (await planToHash(store.plan))
 
-byId('share').onclick = async () => {
+async function copyLink() {
   const link = shareLink()
   try {
     // Safari only allows copying straight from the click, so hand it the promise.
@@ -116,6 +120,18 @@ byId('share').onclick = async () => {
   } catch {
     history.replaceState(null, '', await link)
     say('The browser blocked copying. The link is now in the address bar, so copy it from there.', true)
+  }
+}
+
+byId('share').onclick = () => void copyLink()
+
+/** Phones have their own share sheet. */
+async function share() {
+  if (!navigator.share) return copyLink()
+  try {
+    await navigator.share({ title: store.plan.name, url: await shareLink() })
+  } catch (error) {
+    if ((error as Error).name !== 'AbortError') await copyLink()
   }
 }
 
@@ -172,4 +188,21 @@ addEventListener('keydown', (e) => {
   }
 })
 
-void panel
+// Phones
+top.insets = () => {
+  if (!compact.matches) return { top: 56, right: 56, bottom: 56, left: 56 }
+  const sheet = !!document.body.dataset.sheet
+  return matchMedia('(orientation: portrait)').matches
+    ? { top: 84, right: 34, bottom: sheet ? 30 : 100, left: 34 }
+    : { top: 32, right: 34, bottom: 32, left: 34 }
+}
+matchMedia('(orientation: portrait)').addEventListener('change', () => { if (compact.matches) top.fit() })
+setUpMobile({
+  panel, palette: byId('palette'), bar: byId('selection'), more: byId('more'),
+  files: () => [
+    { name: 'Share link', run: () => void share() },
+    { name: 'Save file', run: () => downloadPlan(store.plan) },
+    { name: 'Open file', run: () => picker.click() },
+    { name: 'New plan', run: startNew, line: true },
+  ],
+})

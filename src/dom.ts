@@ -20,6 +20,12 @@ export const h = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Props | 
 export const s = <K extends keyof SVGElementTagNameMap>(tag: K, props: Props | null = null, ...children: Child[]) =>
   fill(document.createElementNS(SVG, tag), props, children)
 
+/** A phone, upright or on its side. The same query is in style.css. */
+export const compact = matchMedia('screen and (max-width: 760px), screen and (max-height: 540px)')
+
+/** Milliseconds a finger has to rest before the menu opens, and how far it may wander in pixels. */
+export const HOLD = { time: 450, slack: 9 }
+
 /** Millimetres shown as centimetres, without trailing zeros. */
 export const cm = (mm: number) => String(Math.round(mm) / 10)
 export const metres = (mm: number) => `${(mm / 1000).toFixed(2)} m`

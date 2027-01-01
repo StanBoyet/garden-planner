@@ -3,7 +3,7 @@ import { OPTIONS } from './model.ts'
 import { deleteSelected, duplicateSelected, turnSelected } from './panel.ts'
 import { type Selection, store } from './store.ts'
 
-interface Entry { name: string; run: () => void; checked?: boolean; line?: boolean }
+export interface Entry { name: string; run: () => void; checked?: boolean; line?: boolean }
 
 let open: HTMLElement | null = null
 let back: HTMLElement | SVGElement | null = null
@@ -19,10 +19,14 @@ export function closeMenu() {
 export function showMenu(target: NonNullable<Selection>, x: number, y: number) {
   closeMenu()
   store.select(target)
-  const entries = target.type === 'planter' ? planterEntries() : itemEntries()
+  openMenu(target.type === 'planter' ? planterEntries() : itemEntries(), x, y, store.selected?.name ?? '')
+}
+
+export function openMenu(entries: Entry[], x: number, y: number, label: string) {
+  closeMenu()
   if (!entries.length) return
   back = document.activeElement as HTMLElement | null
-  const menu = h('div', { class: 'menu', role: 'menu', 'aria-label': store.selected?.name ?? '' },
+  const menu = h('div', { class: 'menu', role: 'menu', 'aria-label': label },
     ...entries.map((e) => h('button', {
       type: 'button', tabindex: -1, class: e.line ? 'line' : null,
       role: e.checked === undefined ? 'menuitem' : 'menuitemcheckbox', 'aria-checked': e.checked === undefined ? null : String(e.checked),

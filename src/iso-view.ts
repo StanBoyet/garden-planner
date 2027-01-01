@@ -4,6 +4,7 @@ import {
   PCFShadowMap, PlaneGeometry, Raycaster, RepeatWrapping, SRGBColorSpace, Scene, Shape, SphereGeometry, TubeGeometry, CatmullRomCurve3, Vector2, Vector3, WebGLRenderer,
 } from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
+import { HOLD } from './dom.ts'
 import { bounds, corners, footprint } from './geometry.ts'
 import { type Plan, type Planter, type Role, type SiteItem, stockFor, wallHeight } from './model.ts'
 import { buildParts } from './parts.ts'
@@ -93,9 +94,20 @@ export class IsoView {
     this.controls.addEventListener('start', () => { this.following = false })
 
     let pressed: Vector2 | null = null
-    canvas.addEventListener('pointerdown', (e) => { pressed = new Vector2(e.clientX, e.clientY) })
+    let hold = 0
+    canvas.addEventListener('pointerdown', (e) => {
+      clearTimeout(hold)
+      // A second finger is zooming or moving, never a tap.
+      pressed = e.isPrimary ? new Vector2(e.clientX, e.clientY) : null
+      if (pressed && e.pointerType === 'touch') hold = window.setTimeout(() => { pressed = null; this.menu(e) }, HOLD.time)
+    })
+    canvas.addEventListener('pointermove', (e) => {
+      if (e.pointerType === 'touch' && pressed && pressed.distanceTo(new Vector2(e.clientX, e.clientY)) > HOLD.slack) { clearTimeout(hold); pressed = null }
+    })
+    canvas.addEventListener('pointercancel', () => { clearTimeout(hold); pressed = null })
     canvas.addEventListener('pointerup', (e) => {
-      if (pressed && pressed.distanceTo(new Vector2(e.clientX, e.clientY)) < 4) {
+      clearTimeout(hold)
+      if (pressed && pressed.distanceTo(new Vector2(e.clientX, e.clientY)) < (e.pointerType === 'touch' ? HOLD.slack : 4)) {
         if (e.button === 2 || e.ctrlKey) this.menu(e)
         else if (e.button === 0) this.pick(e)
       }
@@ -151,12 +163,15 @@ export class IsoView {
     const w = this.host.clientWidth
     const h = this.host.clientHeight
     if (!w || !h) return
+    // A view the visitor turned or zoomed keeps its place, scaled to the new space.
+    if (!this.following && this.size.w) this.camera.zoom *= Math.min(w, h) / Math.min(this.size.w, this.size.h)
     this.size = { w, h }
     this.renderer.setSize(w, h)
     Object.assign(this.camera, { left: -w / 2, right: w / 2, top: h / 2, bottom: -h / 2 })
     this.camera.updateProjectionMatrix()
     if (this.following) this.place()
-    this.request()
+    // Resizing empties the canvas, so draw now instead of leaving it blank for a frame.
+    this.renderer.render(this.scene, this.camera)
   }
 
   private request() {
