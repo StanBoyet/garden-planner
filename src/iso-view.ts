@@ -69,6 +69,8 @@ export class IsoView {
   private frame = 0
   private following = true
   private size = { w: 0, h: 0 }
+  /** While taking a picture, nothing is shown as selected. */
+  private plain = false
 
   constructor(host: HTMLElement) {
     this.host = host
@@ -125,6 +127,52 @@ export class IsoView {
   }
 
   fit() { this.quarter = 0; this.place() }
+
+  /** The whole garden as a JPEG in front of a round sun, without touching what is on screen. */
+  async picture({ w, h, x, y, paper, sun, sunAt }: { w: number; h: number; x: number; y: number; paper: string; sun: string; sunAt: { x: number; y: number; r: number } }) {
+    const { renderer, camera, controls, size, quarter, following } = this
+    const before = { at: camera.position.clone(), target: controls.target.clone(), zoom: camera.zoom, near: camera.near, far: camera.far, ratio: renderer.getPixelRatio() }
+    const scale = 10 // pixels per millimetre of paper, about 250 dpi
+    const canvas = document.createElement('canvas')
+    canvas.width = w * scale
+    canvas.height = h * scale
+    const c = canvas.getContext('2d')!
+    c.fillStyle = paper
+    c.fillRect(0, 0, canvas.width, canvas.height)
+    c.fillStyle = sun
+    c.beginPath()
+    c.arc((sunAt.x - x) * scale, (sunAt.y - y) * scale, sunAt.r * scale, 0, 2 * Math.PI)
+    c.fill()
+    const frame = (width: number, height: number, ratio: number) => {
+      this.size = { w: width, h: height }
+      renderer.setPixelRatio(ratio)
+      renderer.setSize(width, height, false)
+      Object.assign(camera, { left: -width / 2, right: width / 2, top: height / 2, bottom: -height / 2 })
+    }
+    try {
+      this.plain = true
+      this.sync()
+      this.quarter = 0
+      frame(canvas.width, canvas.height, 1)
+      this.place()
+      renderer.render(this.scene, camera)
+      c.drawImage(renderer.domElement, 0, 0, canvas.width, canvas.height)
+    } finally {
+      this.plain = false
+      this.sync()
+      frame(size.w, size.h, before.ratio)
+      this.quarter = quarter
+      camera.position.copy(before.at)
+      controls.target.copy(before.target)
+      Object.assign(camera, { zoom: before.zoom, near: before.near, far: before.far })
+      camera.updateProjectionMatrix()
+      controls.update()
+      this.following = following
+      if (size.w) renderer.render(this.scene, camera)
+    }
+    const blob = await new Promise<Blob | null>((done) => { canvas.toBlob(done, 'image/jpeg', 0.9) })
+    return blob && { jpeg: new Uint8Array(await blob.arrayBuffer()), w: canvas.width, h: canvas.height }
+  }
 
   private place() {
     const { w, h } = this.size
@@ -190,7 +238,7 @@ export class IsoView {
       alive.add(planter.id)
       // Moving a planter only moves its group. Its wood is rebuilt when its shape changes.
       const { x, y, rot, name: _name, ...shape } = planter
-      const selected = store.selection?.id === planter.id
+      const selected = !this.plain && store.selection?.id === planter.id
       const key = JSON.stringify(shape) + wood + selected
       let entry = this.planters.get(planter.id)
       if (entry?.key !== key) {

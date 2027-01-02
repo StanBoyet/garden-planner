@@ -1,7 +1,8 @@
-import type { Plan } from './model.ts'
-import { buildParts } from './parts.ts'
+import { type Plan, type Stock, stockFor } from './model.ts'
+import { type Part, buildParts, pieceKey } from './parts.ts'
 
-export interface Cut { length: number; planter: string; label: string }
+/** One length to saw off. `pieces` says what it becomes: more than one when it is ripped into narrower ones. */
+export interface Cut { length: number; planter: string; label: string; pieces?: { planter: string; key: string }[] }
 export interface Option { length: number; priceCents: number | null }
 export interface Group { stockId: string; cuts: Cut[]; options: Option[]; kerf: number; goal: 'length' | 'cost' }
 
@@ -23,18 +24,42 @@ export const canMinimiseCost = (plan: Plan) => {
 
 export function cutGroups(plan: Plan): Group[] {
   const byStock = new Map<string, Cut[]>()
+  const ripped: Ripped[] = []
   for (const planter of plan.planters) {
     for (const part of buildParts(planter, plan).parts) {
-      const cuts = byStock.get(part.stockId) ?? []
       // Rounding up keeps a piece from being planned shorter than it is drawn.
-      cuts.push({ length: Math.ceil(part.length - 1e-6), planter: planter.name, label: part.label })
-      byStock.set(part.stockId, cuts)
+      const cut = { length: Math.ceil(part.length - 1e-6), planter: planter.name, label: part.label, pieces: [{ planter: planter.id, key: pieceKey(part) }] }
+      if (part.rip) { ripped.push({ part, cut }); continue }
+      byStock.set(part.stockId, [...(byStock.get(part.stockId) ?? []), cut])
     }
   }
+  for (const [stockId, cuts] of ripped.length ? pairRipped(ripped, plan) : []) byStock.set(stockId, [...(byStock.get(stockId) ?? []), ...cuts])
   const goal = plan.settings.goal === 'cost' && canMinimiseCost(plan) ? 'cost' : 'length'
   return plan.stock.filter((s) => byStock.has(s.id)).map((s) => ({
     stockId: s.id, cuts: byStock.get(s.id)!, options: s.lengths, kerf: plan.settings.kerf, goal,
   }))
+}
+
+interface Ripped { part: Part; cut: Cut }
+
+/** Narrow pieces of the same length share a board's width where they fit side by side. */
+function pairRipped(ripped: Ripped[], plan: Plan): Map<string, Cut[]> {
+  const shared: { stock: Stock; length: number; room: number; own: Ripped[] }[] = []
+  for (const r of ripped.toSorted((a, b) => b.part.rip! - a.part.rip!)) {
+    const stock = plan.stock.find((s) => s.id === r.part.stockId) ?? stockFor(plan, r.part.role)
+    const into = shared.find((s) => s.stock === stock && s.length === r.cut.length && s.room >= r.part.rip! + plan.settings.kerf)
+    if (into) { into.room -= r.part.rip! + plan.settings.kerf; into.own.push(r) }
+    else shared.push({ stock, length: r.cut.length, room: stock.width - r.part.rip!, own: [r] })
+  }
+  const out = new Map<string, Cut[]>()
+  for (const { stock, length, own } of shared) {
+    const cut = {
+      length, planter: [...new Set(own.map((r) => r.cut.planter))].join(' and '),
+      label: `${own[0]!.cut.label} to ${own.map((r) => Math.round(r.part.rip!)).join(' + ')} mm`, pieces: own.flatMap((r) => r.cut.pieces!),
+    }
+    out.set(stock.id, [...(out.get(stock.id) ?? []), cut])
+  }
+  return out
 }
 
 interface Bin { cap: number; weight: number; length: number }

@@ -11,11 +11,40 @@ export interface Part {
   /** Centre and size in the planter's own frame: origin at its centre, on the ground. */
   at: [number, number, number]
   size: [number, number, number]
+  /** Width to rip the board down to, when it isn't used at its full width. */
+  rip?: number
 }
+
+/** Pieces with the same key are cut the same. */
+export const pieceKey = (p: Part) => [p.label, p.stockId, p.length, p.rip ?? ''].join('|')
 
 export interface Hoop { x: number; span: number; height: number; foot: number; top: number; length: number }
 
-const FLOOR_GAP = 5
+/** Gaps between floor boards, in millimetres: wide enough to drain, too narrow to lose soil. */
+const FLOOR_GAP = { least: 3, usual: 5, most: 10 }
+
+/** Ripped widths go in steps of 5 mm, so that one fence setting does for several boards. */
+const by5 = (v: number) => Math.floor(v / 5) * 5
+
+/**
+ * Boards side by side from one position to another. Gaps are shared out evenly, and one or two
+ * boards are ripped narrower when whole ones would leave the gaps too wide.
+ */
+export function courses(from: number, to: number, board: number, tight = false): { at: number; width: number }[] {
+  const span = to - from
+  if (tight && span <= board) return [{ at: (from + to) / 2, width: span }]
+  const n = Math.max(0, Math.floor((span - FLOOR_GAP.least) / (board + FLOOR_GAP.least)))
+  let widths = Array.from({ length: n }, () => board)
+  if ((span - n * board) / (n + 1) > FLOOR_GAP.most) {
+    const rest = by5(span - n * board - (n + 2) * FLOOR_GAP.usual)
+    // A sliver is no use, so two boards share the narrowing instead.
+    if (rest >= 30 || !n) widths.push(Math.max(1, rest))
+    else { const half = by5((board + rest) / 2); widths = [...widths.slice(1), half, half] }
+  }
+  const gap = (span - widths.reduce((sum, w) => sum + w, 0)) / (widths.length + 1)
+  let x = from
+  return widths.map((width) => { const at = x + gap + width / 2; x += gap + width; return { at, width } })
+}
 
 /** Evenly spaced positions from a to b, no further apart than `gap`. */
 function spread(a: number, b: number, gap: number): number[] {
@@ -154,18 +183,35 @@ export function buildParts(planter: Planter, plan: Plan): { parts: Part[]; hoops
   if (planter.legs) {
     const bearer = stockFor(plan, 'bearer')
     const floor = stockFor(plan, 'floor')
-    // A bearer is screwed to the inner face of each pair of posts, and the floor lies on top.
-    const bearers = longPosts.map((x) => x + (x < 0 ? 1 : -1) * (P / 2 + bearer.thickness / 2))
-    for (const x of bearers) lay('bearer', 'Floor bearer', 'y', [-innerW / 2, innerW / 2], x, base, bearer.thickness, bearer.width)
-    const count = Math.max(1, Math.floor((innerW + FLOOR_GAP) / (floor.width + FLOOR_GAP)))
-    const pitch = count > 1 ? (innerW - floor.width) / (count - 1) : 0
-    const joints = roundAll(bearers.slice(1, -1))
-    for (let i = 0; i < count; i++) {
-      const y = count > 1 ? -innerW / 2 + floor.width / 2 + i * pitch : 0
-      for (const run of splitRun(-innerL / 2, innerL / 2, joints, maxLength(floor), i % 2 === 1)) {
-        lay('floor', 'Floor board', 'x', run, y, base + bearer.width, floor.width, floor.thickness)
+    const t = bearer.thickness
+    const clear = innerW / 2 - Q // from the middle to the inner face of the posts
+    // Bearers run lengthwise along the inner face of the posts, and the floor boards lie across them.
+    const mids = shortJoints.map((y) => Math.round(y + (y < 0 ? 1 : -1) * ((Q + t) / 2)))
+    for (const y of [...(clear > t ? [t / 2 - clear, clear - t / 2] : [0]), ...mids]) {
+      for (const run of splitRun(-innerL / 2, innerL / 2, longJoints, maxLength(bearer))) {
+        lay('bearer', 'Floor bearer', 'x', run, y, base, t, bearer.width)
       }
     }
+    const board = (x: number, width: number, run: [number, number]) => {
+      if (run[1] - run[0] < 1) return
+      lay('floor', width < floor.width ? 'Floor board, ripped' : 'Floor board', 'y', run, x, base + bearer.width, width, floor.thickness)
+      if (width < floor.width) parts.at(-1)!.rip = width
+    }
+    let strip = 0
+    const across = (from: number, to: number, tight: boolean, runs: [number, number][]) => {
+      for (const { at, width } of courses(from, to, floor.width, tight)) for (const run of runs) board(at, width, run)
+      strip++
+    }
+    const split = (half: number) => splitRun(-half, half, mids, maxLength(floor), strip % 2 === 1)
+    const posts = longPosts.map((x, i) => (i === 0 ? -postX : i === longPosts.length - 1 ? postX : x))
+    posts.forEach((x, i) => {
+      // Level with the posts the boards fit between them, so nothing has to be notched.
+      const end = i === 0 || i === posts.length - 1
+      const between = shortPosts.slice(1).map((y, j): [number, number] => [shortPosts[j]! + Q / 2, y - Q / 2])
+      if (end) { between[0]![0] = -clear; between.at(-1)![1] = clear }
+      across(x - P / 2, x + P / 2, true, end ? between : split(clear))
+      if (i + 1 < posts.length) across(x + P / 2, posts[i + 1]! - P / 2, false, split(innerW / 2))
+    })
   }
 
   if (planter.rim) {

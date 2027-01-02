@@ -1,10 +1,11 @@
-import { type Board, type Cut, type GroupResult, canMinimiseCost, cutGroups } from './cuts.ts'
+import { type Board, type Cut, type GroupResult, canMinimiseCost } from './cuts.ts'
 import { cm, compact, h, metres } from './dom.ts'
 import { bounds } from './geometry.ts'
 import {
   ITEM_KINDS, LIMITS, OPTIONS, REACH, ROLES, SIDES, clamp, copyPlanter, newId, squares, stockFor, wallHeight, type Planter, type Role, type SiteItem,
 } from './model.ts'
 import { buildParts } from './parts.ts'
+import { solvePlan } from './solve.ts'
 import { store } from './store.ts'
 import { planterWarning, type TopView } from './top-view.ts'
 
@@ -24,7 +25,6 @@ export class Panel {
   readonly sheetBar = h('div', { class: 'sheet-bar' }, this.title, h('button', { type: 'button', onclick: () => this.openSheet(null) }, 'Close'))
   readonly sheet = h('div', { class: 'sheet' }, this.sheetBar, this.body)
   private opened: 'add' | 'panel' | null = null
-  private worker: Worker | null = null
   private results: GroupResult[] | null = null
   private cutsKey = ''
   private pointerDown = false
@@ -201,7 +201,7 @@ export class Panel {
         ] : [])),
       h('fieldset', null,
         this.option('legs', p),
-        p.legs ? this.field('Leg height', this.number('l-height', p.legs.height, LIMITS.legs, (n) => edit((q) => { q.legs!.height = n })), 'Below the walls. Edge floor boards need notching around the posts.') : null),
+        p.legs ? this.field('Leg height', this.number('l-height', p.legs.height, LIMITS.legs, (n) => edit((q) => { q.legs!.height = n })), 'Below the walls. The floor boards lie across, between the posts.') : null),
       h('fieldset', null,
         this.option('rim', p),
         p.rim && t ? h('small', null, 'Trellis sides get no rim, because the posts are in the way.') : null),
@@ -315,17 +315,15 @@ export class Panel {
   // Shopping list
 
   private solve() {
-    const groups = cutGroups(store.plan)
-    const key = JSON.stringify(groups)
-    if (key === this.cutsKey) return
-    this.cutsKey = key
-    this.results = null
-    // A newer plan makes the running calculation pointless.
-    this.worker?.terminate()
-    this.worker = new Worker(new URL('./cuts.worker.ts', import.meta.url), { type: 'module' })
-    this.worker.onmessage = (e: MessageEvent<GroupResult[]>) => { this.results = e.data; this.queue() }
-    this.worker.onerror = () => { this.cutsKey = ''; this.body.replaceChildren(h('p', { class: 'warn' }, 'The calculation failed. Change something in the plan to try again.')) }
-    this.worker.postMessage(groups)
+    const job = solvePlan(store.plan)
+    if (job.key !== this.cutsKey) {
+      this.cutsKey = job.key
+      job.done.then(() => this.queue(), () => {
+        this.cutsKey = ''
+        this.body.replaceChildren(h('p', { class: 'warn' }, 'The calculation failed. Change something in the plan to try again.'))
+      })
+    }
+    this.results = job.results
   }
 
   private cutsTab(): Node[] {

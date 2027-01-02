@@ -9,6 +9,8 @@ Lay out wooden planters on a plan of your garden, see them from above and in 3D,
 
 Everything is derived from one plan object (`src/model.ts`). `src/parts.ts` turns each planter into pieces of wood, which the 3D view draws and `src/cuts.ts` packs into the boards you can buy.
 
+`src/drawings.ts` draws the PDF's sheets from the same pieces, and `src/pdf.ts` writes the file. Its fonts (`public/fonts/pdf`) are static TrueType cuts of the web fonts.
+
 Real garden plans and photos go in `private/`, which git ignores.
 
 The Open Graph image (`public/og.png`) is a 1200 × 630 screenshot of `/og/index.html` on the dev server.

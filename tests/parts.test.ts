@@ -22,10 +22,40 @@ test('plain planter, counted by hand', () => {
 })
 
 test('legs lengthen the posts and add a floor', () => {
-  // Inside width 946 takes 6 boards of 145 (870). Inside length 1946.
+  // Bearers run lengthwise, 2000 - 2 x 27 = 1946. Between the posts there are two bays of (1946 - 3 x 70) / 2 = 868.
+  // Each takes 5 boards of 145 and one ripped to 105, with gaps of 5.4 mm. Level with the three pairs of posts
+  // a board ripped to 70 fits between them: 946 - 2 x 70 = 806.
   expect(tally({ ...planter, legs: { height: 400 } })).toEqual({
-    'Long side 2000': 4, 'Short side 946': 4, 'Post 690': 6, 'Floor bearer 946': 3, 'Floor board 1946': 6,
+    'Long side 2000': 4, 'Short side 946': 4, 'Post 690': 6, 'Floor bearer 1946': 2,
+    'Floor board 946': 10, 'Floor board, ripped 946': 2, 'Floor board, ripped 806': 3,
   })
+})
+
+const everyShape = function* () {
+  for (const length of [300, 777, 1200, 2401, 9000]) for (const width of [300, 455, 600, 1000, 1400, 2600]) for (const sides of [[], ['back'], ['left', 'front']] as const) {
+    yield { ...planter, length, width, rim: true, legs: { height: 300 }, trellis: sides.length ? { sides: [...sides], height: 900, spacing: 200, verticals: true } : null } satisfies Planter
+  }
+}
+
+test('no two pieces of wood are ever in the same place', () => {
+  for (const p of everyShape()) {
+    const { parts } = buildParts(p, plan)
+    const clashes = parts.flatMap((a, i) => parts.slice(0, i).filter((b) => a.at.every((v, k) => Math.abs(v - b.at[k]!) < (a.size[k]! + b.size[k]!) / 2 - 1)).map((b) => `${a.label} in ${b.label}`))
+    expect([p.length, p.width, [...new Set(clashes)]]).toEqual([p.length, p.width, []])
+  }
+})
+
+test('the floor of a planter on legs has no gap wider than 10 mm', () => {
+  for (const p of everyShape()) {
+    const { parts } = buildParts(p, plan)
+    const wood = parts.filter((q) => q.role === 'floor' || q.role === 'post')
+    const end = p.length / 2 - 27
+    for (let y = -p.width / 2 + 28.5; y < p.width / 2 - 27; y += 31) {
+      const row = wood.filter((q) => Math.abs(q.at[1] - y) < q.size[1] / 2 + 1).map((q) => [q.at[0] - q.size[0] / 2, q.at[0] + q.size[0] / 2] as const).sort((a, b) => a[0] - b[0])
+      let reached = -end
+      for (const [a, b] of [...row, [end, end] as const]) { expect(a - reached, `${p.length} × ${p.width} at ${y}`).toBeLessThanOrEqual(10.01); reached = Math.max(reached, b) }
+    }
+  }
 })
 
 test('rim runs full length on the long sides, between them on the short ones', () => {

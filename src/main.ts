@@ -1,5 +1,6 @@
 import './style.css'
 import { compact, h } from './dom.ts'
+import { exportPdf } from './export.ts'
 import { PlanFileError, downloadPlan, parsePlan } from './file.ts'
 import { IsoView } from './iso-view.ts'
 import { isPlanHash, planFromHash, planToHash } from './link.ts'
@@ -124,6 +125,7 @@ async function copyLink() {
 }
 
 byId('share').onclick = () => void copyLink()
+byId('pdf').onclick = () => exportPdf(iso, say)
 
 /** Phones have their own share sheet. */
 async function share() {
@@ -201,6 +203,7 @@ setUpMobile({
   panel, palette: byId('palette'), bar: byId('selection'), more: byId('more'),
   files: () => [
     { name: 'Share link', run: () => void share() },
+    { name: 'Export PDF', run: () => exportPdf(iso, say) },
     { name: 'Save file', run: () => downloadPlan(store.plan) },
     { name: 'Open file', run: () => picker.click() },
     { name: 'New plan', run: startNew, line: true },
