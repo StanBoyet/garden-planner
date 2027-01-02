@@ -1,6 +1,8 @@
 // The plan: everything the app draws or counts is derived from this object.
 // All dimensions are millimetres. Plan axes: x to the right, y down the page, z up.
 
+import type { TopPoint } from './walls.ts'
+
 export const FORMAT_VERSION = 1
 
 export const ROLES = ['wall', 'post', 'rim', 'slat', 'bearer', 'floor'] as const
@@ -9,7 +11,7 @@ export type Role = (typeof ROLES)[number]
 export const SIDES = ['back', 'right', 'front', 'left'] as const
 export type Side = (typeof SIDES)[number]
 
-export const ITEM_KINDS = ['wall', 'building', 'shed', 'door', 'tree', 'path', 'paving'] as const
+export const ITEM_KINDS = ['wall', 'fence', 'hedge', 'building', 'shed', 'door', 'tree', 'path', 'paving'] as const
 export type ItemKind = (typeof ITEM_KINDS)[number]
 
 export interface Point { x: number; y: number }
@@ -20,7 +22,7 @@ export interface Box extends Point { id: string; name: string; rot: number; leng
 /** Paving is ground: planters may stand on it. Everything else is in the way. */
 export const isGround = (item: SiteItem) => item.kind === 'paving'
 
-export interface SiteItem extends Box { kind: ItemKind; height: number; /** Can't be moved, resized, turned or deleted. */ locked: boolean }
+export interface SiteItem extends Box { kind: ItemKind; height: number; /** Heights along a wall or house, or null when its top is level. `height` is then the highest. */ top: TopPoint[] | null; /** How far a house really goes back from the garden, or null when what the plan shows is all of it. */ deep: number | null; /** Can't be moved, resized, turned or deleted. */ locked: boolean }
 
 export interface Trellis { sides: Side[]; height: number; spacing: number; verticals: boolean }
 
@@ -60,7 +62,8 @@ export interface Settings { kerf: number; maxPostGap: number; goal: 'length' | '
 export interface Plan {
   version: typeof FORMAT_VERSION
   name: string
-  site: { outline: Point[]; items: SiteItem[] }
+  /** North is in degrees clockwise from the top of the plan, or null while nobody has said. */
+  site: { outline: Point[]; items: SiteItem[]; north: number | null }
   planters: Planter[]
   stock: Stock[]
   /** Which wood each kind of part is cut from. */
@@ -123,7 +126,8 @@ export function examplePlan(): Plan {
     name: 'Example garden',
     site: {
       outline: [{ x: 0, y: 0 }, { x: 6000, y: 0 }, { x: 6000, y: 4000 }, { x: 0, y: 4000 }],
-      items: [{ id: 'wall', name: 'Brick wall', kind: 'wall', x: 3000, y: -100, rot: 0, length: 6000, width: 200, height: 1800, locked: false }],
+      items: [{ id: 'wall', name: 'Brick wall', kind: 'wall', x: 3000, y: -100, rot: 0, length: 6000, width: 200, height: 1800, top: null, deep: null, locked: false }],
+      north: null,
     },
     planters: [
       { ...base, id: 'a', name: 'Tomatoes', x: 1500, y: 400, length: 2400, width: 700, rows: 3,

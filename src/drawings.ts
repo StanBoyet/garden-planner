@@ -17,7 +17,7 @@ const FACES: Record<Role | 'hoop', [string, string, string]> = {
   wall: ['#F6E6CA', '#E2C598', '#D2AE79'], post: ['#E9CFA4', '#CDA873', '#BC935B'], rim: ['#FAEFDB', '#E8CFA6', '#DABA89'],
   slat: ['#F1DDB9', '#D8B985', '#C8A269'], bearer: ['#DFC294', '#C09A64', '#AE864F'], floor: ['#F0DDBC', '#D9BA88', '#C9A46C'], hoop: [WHITE, WHITE, WHITE],
 }
-const GROUND: Record<SiteItem['kind'], string> = { wall: '#CDBDAA', building: '#DDD5C9', shed: '#E9D3AC', door: '#A9805F', tree: '#C3D1AE', path: '#EDE7DB', paving: '#E2D2CE' }
+const GROUND: Record<SiteItem['kind'], string> = { wall: '#CDBDAA', fence: '#D8C8AE', hedge: '#A9BC96', building: '#DDD5C9', shed: '#E9D3AC', door: '#A9805F', tree: '#C3D1AE', path: '#EDE7DB', paving: '#E2D2CE' }
 
 type XY = [number, number]
 const sum = (v: number[]) => v.reduce((a, b) => a + b, 0)

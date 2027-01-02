@@ -8,6 +8,7 @@ import { buildParts } from './parts.ts'
 import { solvePlan } from './solve.ts'
 import { store } from './store.ts'
 import { planterWarning, type TopView } from './top-view.ts'
+import { hasTop, run, setTop, startSide, thickness, type TopPoint } from './walls.ts'
 
 const TABS = { planter: 'Planters', area: 'Area', wood: 'Wood', cuts: 'Shopping list' } as const
 type Tab = keyof typeof TABS
@@ -220,7 +221,7 @@ export class Panel {
   }
 
   private areaTab(): Node[] {
-    const { outline, items } = store.plan.site
+    const { outline, items, north } = store.plan.site
     const b = bounds(outline)
     const rect = outline.length === 4 && outline.every((p) => (p.x === b.x0 || p.x === b.x1) && (p.y === b.y0 || p.y === b.y1))
     const item = store.item
@@ -244,6 +245,9 @@ export class Panel {
                 q.site.outline.splice(i + 1, 0, { x: Math.round((p.x + next.x) / 2), y: Math.round((p.y + next.y) / 2) })
               }), { 'aria-label': `Add a corner after corner ${i + 1}` }),
               this.button(`c${i}del`, 'Delete', () => store.update((q) => { q.site.outline.splice(i, 1) }), { disabled: outline.length <= 3, 'aria-label': `Delete corner ${i + 1}` }))))))),
+      h('h2', null, 'North'),
+      this.field('Direction of north', this.number('north', north ?? 0, [-360, 360], (n) => store.update((p) => { p.site.north = (n + 360) % 360 }), { unit: '°' }),
+        `${north === null ? 'Not set yet. ' : ''}${compact.matches ? 'Or turn the compass on the plan.' : 'Or turn the compass in the corner of the plan.'} 0 is the top of the plan, 90 the right.`),
       h('h2', null, 'Fixed things'),
       h('p', { class: 'note' }, 'Walls, doors, trees and paths. You can move them on the plan while this tab is open, unless they are locked.'),
       h('ul', { class: 'picks' }, ...items.map((i) => h('li', null,
@@ -255,14 +259,44 @@ export class Panel {
           this.field('Kind', this.select('i-kind', i.kind, ITEM_KINDS.map((k) => [k, k[0]!.toUpperCase() + k.slice(1)] as const), (v) => edit((x) => { x.kind = v }))),
           this.field('Length', this.number('i-l', i.length, LIMITS.item, (n) => edit((x) => { x.length = n }), { disabled: i.locked })),
           this.field('Width', this.number('i-w', i.width, LIMITS.item, (n) => edit((x) => { x.width = n }), { disabled: i.locked })),
-          this.field('Height', this.number('i-h', i.height, [0, 20000], (n) => edit((x) => { x.height = n }), { disabled: i.locked })),
+          ...this.heightFields(i, edit),
+          ...(i.kind === 'building' ? [this.field('Full depth', this.number('i-deep', Math.max(i.deep ?? 0, thickness(i)), LIMITS.item, (n) => edit((x) => { x.deep = n > thickness(x) ? n : null }), { disabled: i.locked }),
+            'How far the house goes back from the garden. It counts for the shadows. The plan only shows the wall.')] : []),
           this.turnField(i, i.locked),
           h('div', { class: 'row actions' }, this.button('i-del', 'Delete', deleteSelected, { disabled: i.locked }))) : null))),
       h('div', { class: 'row actions' }, this.button('i-add', 'Add a fixed thing', () => {
         const id = newId()
-        store.update((p) => { p.site.items.push({ id, name: 'Tree', kind: 'tree', x: Math.round((b.x0 + b.x1) / 2), y: Math.round((b.y0 + b.y1) / 2), rot: 0, length: 1000, width: 1000, height: 2500, locked: false }) })
+        store.update((p) => { p.site.items.push({ id, name: 'Tree', kind: 'tree', x: Math.round((b.x0 + b.x1) / 2), y: Math.round((b.y0 + b.y1) / 2), rot: 0, length: 1000, width: 1000, height: 2500, top: null, deep: null, locked: false }) })
         store.select({ type: 'item', id })
       })),
+    ]
+  }
+
+  /** One height, or for a wall that isn't level, a height at each point along it. */
+  private heightFields(i: SiteItem, edit: (fn: (i: SiteItem) => void) => void): Node[] {
+    const range = [1, 20000] as const
+    const level = this.field('Height', this.number('i-h', i.height, [0, 20000], (n) => edit((x) => { x.height = n }), { disabled: i.locked }))
+    if (!hasTop(i)) return [level]
+    if (!i.top) return [level, h('div', { class: 'row' }, this.button('i-slope', 'Slope the top', () => edit((x) => setTop(x, [{ at: 0, height: x.height }, { at: 1, height: x.height }])), { disabled: i.locked }))]
+    const top = i.top
+    const all = run(i)
+    const change = (fn: (points: TopPoint[]) => void) => edit((x) => { const points = structuredClone(top); fn(points); setTop(x, points) })
+    return [
+      h('table', null,
+        h('thead', null, h('tr', null, h('th', null, `From the ${startSide(i)} end`), h('th', null, 'Height'), h('th', null, h('span', { class: 'sr' }, 'Actions')))),
+        h('tbody', null, ...top.map((p, n) => h('tr', null,
+          h('td', null, this.number(`t${n}a`, Math.round(p.at * all), [0, all], (v) => change((q) => { q[n]!.at = v / all }), { disabled: i.locked })),
+          h('td', null, this.number(`t${n}h`, p.height, range, (v) => change((q) => { q[n]!.height = v }), { disabled: i.locked })),
+          h('td', null, this.button(`t${n}d`, 'Delete', () => change((q) => { q.splice(n, 1) }), { disabled: i.locked || top.length <= 2, 'aria-label': `Delete height ${n + 1}` })))))),
+      h('div', { class: 'row actions' },
+        this.button('i-point', 'Add a height', () => change((q) => {
+          // In the widest stretch, on the line that is already there.
+          let k = 1
+          for (let j = 2; j < q.length; j++) if (q[j]!.at - q[j - 1]!.at > q[k]!.at - q[k - 1]!.at) k = j
+          const [a, b] = [q[k - 1]!, q[k]!]
+          q.splice(k, 0, { at: (a.at + b.at) / 2, height: Math.round((a.height + b.height) / 2) })
+        }), { disabled: i.locked || top.length >= 20 }),
+        this.button('i-level', 'Make it level', () => edit((x) => setTop(x, null)), { disabled: i.locked })),
     ]
   }
 

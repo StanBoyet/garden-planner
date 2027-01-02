@@ -1,20 +1,24 @@
 import {
-  AmbientLight, BoxGeometry, BufferGeometry, CanvasTexture, CylinderGeometry, DirectionalLight, EdgesGeometry,
-  ExtrudeGeometry, Group, HemisphereLight, type Intersection, LineBasicMaterial, LineSegments, Mesh, MeshLambertMaterial, type Object3D, OrthographicCamera,
+  AmbientLight, BoxGeometry, BufferGeometry, CanvasTexture, Color, CylinderGeometry, DirectionalLight, EdgesGeometry,
+  ExtrudeGeometry, Group, HemisphereLight, type Intersection, LineBasicMaterial, LineSegments, type Material, Mesh, MeshBasicMaterial, MeshLambertMaterial, type Object3D, OrthographicCamera,
   PCFShadowMap, PlaneGeometry, Raycaster, RepeatWrapping, SRGBColorSpace, Scene, Shape, SphereGeometry, TubeGeometry, CatmullRomCurve3, Vector2, Vector3, WebGLRenderer,
 } from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import { HOLD } from './dom.ts'
-import { bounds, corners, footprint } from './geometry.ts'
-import { type Plan, type Planter, type Role, type SiteItem, stockFor, wallHeight } from './model.ts'
+import { HOLD, compact } from './dom.ts'
+import { bounds, corners, footprint, toWorld } from './geometry.ts'
+import { type Plan, type Planter, type Point, type Role, type SiteItem, stockFor, wallHeight } from './model.ts'
 import { buildParts } from './parts.ts'
 import { type Selection, store } from './store.ts'
+import { HORIZON } from './sun.ts'
+import { CUT, CUT_NEAR, cutLine, cuttable, outward, run, runsAlong, thickness, topLine, whole, type TopPoint } from './walls.ts'
+
+export interface Sunlight { x: number; y: number; z: number; /** Degrees above the horizon. */ altitude: number }
 
 // Plan axes (x right, y down the page, z up) become three's x, z, y.
 const ISO = Math.atan(1 / Math.SQRT2) // true isometric elevation
 
 const WOOD: Record<Role, string> = { wall: '#C99A5F', post: '#A97B45', rim: '#D9B07A', slat: '#B98A52', bearer: '#9A6F3E', floor: '#BF9058' }
-const SITE: Record<SiteItem['kind'], string> = { wall: '#B9A58F', building: '#ECEAE4', shed: '#D2A968', door: '#C08F4F', tree: '#7C9A5B', path: '#CFC4B2', paving: '#75585A' }
+const SITE: Record<SiteItem['kind'], string> = { wall: '#B9A58F', fence: '#A89478', hedge: '#4F6240', building: '#ECEAE4', shed: '#D2A968', door: '#C08F4F', tree: '#7C9A5B', path: '#CFC4B2', paving: '#75585A' }
 
 const cube = new BoxGeometry(1, 1, 1)
 const cubeEdges = new EdgesGeometry(cube)
@@ -28,6 +32,14 @@ const siteMat = Object.fromEntries(Object.entries(SITE).map(([k, c]) => [k, mat(
 const trunkMat = mat('#8A5A3A')
 const plinth = mat('#3B3A3C')
 const roof = mat('#8F6B42')
+const tile = mat('#8C5A4A')
+const concrete = mat('#C9C4B8')
+const shade = mat('#6E5C47')
+/** Width of a fence panel, height of the concrete under it, and of a row of boards, in mm. */
+const FENCE = { bay: 1800, plate: 350, row: 205 }
+/** Not seen, only there for its shadow. */
+const unseen = new MeshBasicMaterial({ colorWrite: false, depthWrite: false })
+const section = new MeshBasicMaterial({ color: '#6B5F54' })
 
 /** Clay pavers in a running bond, 200 x 65 mm each. One tile of the texture covers BOND mm. */
 const BOND = { x: 1600, y: 1040 }
@@ -62,6 +74,12 @@ export class IsoView {
   private camera = new OrthographicCamera()
   private controls: OrbitControls
   private sun = new DirectionalLight('#FFF3DF', 2.4)
+  private sky = new HemisphereLight('#FFFFFF', '#CDBBA6', 1.5)
+  private fill = new AmbientLight('#FFFFFF', 0.5)
+  /** Direction towards the sun on the plan, or null for the fixed light that suits drawing. */
+  private sunlight: Sunlight | null = null
+  /** Called when the camera has turned. */
+  onTurn: () => void = () => {}
   private ground = new Group()
   private planters = new Map<string, { key: string; group: Group }>()
   private groundKey = ''
@@ -69,6 +87,8 @@ export class IsoView {
   private frame = 0
   private following = true
   private size = { w: 0, h: 0 }
+  /** Everything that casts a shadow is within this distance of the middle. */
+  private reach = 1
   /** While taking a picture, nothing is shown as selected. */
   private plain = false
 
@@ -84,14 +104,19 @@ export class IsoView {
     host.append(canvas)
 
     this.sun.castShadow = true
-    this.sun.shadow.mapSize.set(2048, 2048)
+    this.sun.shadow.mapSize.setScalar(compact.matches ? 2048 : 4096)
     this.sun.shadow.normalBias = 8
-    this.scene.add(new AmbientLight('#FFFFFF', 0.5), new HemisphereLight('#FFFFFF', '#CDBBA6', 1.5), this.sun, this.sun.target, this.ground)
+    this.scene.add(this.fill, this.sky, this.sun, this.sun.target, this.ground)
 
     this.controls = new OrbitControls(this.camera, canvas)
     this.controls.enableDamping = false
     this.controls.maxPolarAngle = Math.PI / 2 - 0.02
-    this.controls.addEventListener('change', () => this.request())
+    this.controls.addEventListener('change', () => {
+      // Turning may bring another fence in front of the garden.
+      if (this.cut) this.syncGround(store.plan)
+      this.request()
+      this.onTurn()
+    })
 
     this.controls.addEventListener('start', () => { this.following = false })
 
@@ -120,6 +145,16 @@ export class IsoView {
     this.sync()
   }
 
+  private cut = false
+  /** Shows walls and houses only up to CUT, so they don't hide the garden. Their shadows stay whole. */
+  setCut(on: boolean) {
+    if (on === this.cut) return
+    this.cut = on
+    this.syncGround(store.plan)
+    if (this.following) this.place()
+    this.request()
+  }
+
   /** Turns to the next isometric corner. */
   turn(by: number) {
     this.quarter = (this.quarter + by + 4) % 4
@@ -127,6 +162,39 @@ export class IsoView {
   }
 
   fit() { this.quarter = 0; this.place() }
+
+  /** Lights the garden from where the sun is. */
+  setSun(sun: Sunlight | null) {
+    this.sunlight = sun
+    this.light()
+    this.request()
+  }
+
+  /** Where a direction on the plan (x right, y down the page, z up) points on the screen: x right, y up. */
+  onScreen(x: number, y: number, z: number) {
+    const v = new Vector3(x, z, y).applyQuaternion(this.camera.quaternion.clone().invert())
+    return { x: v.x, y: v.y }
+  }
+
+  private light() {
+    const s = this.plain ? null : this.sunlight
+    const share = (from: number, to: number) => (s ? Math.min(1, Math.max(0, (s.altitude - from) / (to - from))) : 1)
+    const high = share(0, 20)
+    const day = share(-6, 6)
+    // A low sun is weaker and redder. After dark only some blue light from the sky is left.
+    this.sun.visible = !s || s.altitude > HORIZON
+    this.sun.intensity = 2.4 * share(HORIZON, 4) * (0.6 + 0.4 * high)
+    this.sun.color.set('#FFAE6B').lerp(new Color('#FFF3DF'), high)
+    this.sky.intensity = 0.55 + 0.95 * day
+    this.sky.color.set('#8FA3CF').lerp(new Color('#FFFFFF'), day)
+    this.fill.intensity = 0.2 + 0.3 * day
+    this.host.style.backgroundColor = s ? `#${new Color('#59607A').lerp(new Color('#EBE2D3'), day).getHexString()}` : ''
+    // The fixed light is for seeing what you build. A tall house would only darken the garden in it.
+    this.ground.traverse((o) => { if (o.userData.shadow) o.castShadow = o.userData.shadow === (s ? 'real' : 'low') })
+    // Just below the horizon the sun adds nothing, but it must not light the ground from underneath.
+    const towards = s ? new Vector3(s.x, Math.max(0.005, s.z), s.y) : new Vector3(-0.35, 1, 0.55)
+    this.sun.position.copy(this.sun.target.position).add(towards.normalize().multiplyScalar(2 * this.reach))
+  }
 
   /** The whole garden as a JPEG in front of a round sun, without touching what is on screen. */
   async picture({ w, h, x, y, paper, sun, sunAt }: { w: number; h: number; x: number; y: number; paper: string; sun: string; sunAt: { x: number; y: number; r: number } }) {
@@ -152,6 +220,7 @@ export class IsoView {
     try {
       this.plain = true
       this.sync()
+      this.light()
       this.quarter = 0
       frame(canvas.width, canvas.height, 1)
       this.place()
@@ -160,6 +229,7 @@ export class IsoView {
     } finally {
       this.plain = false
       this.sync()
+      this.light()
       frame(size.w, size.h, before.ratio)
       this.quarter = quarter
       camera.position.copy(before.at)
@@ -178,8 +248,8 @@ export class IsoView {
     const { w, h } = this.size
     if (!w || !h) return
     const plan = store.plan
-    const b = bounds([...plan.site.outline, ...plan.site.items.flatMap(footprint), ...plan.planters.flatMap(corners)])
-    const tall = Math.max(500, ...plan.site.items.map((i) => i.height), ...plan.planters.map((p) => heightOf(p, plan)))
+    const b = bounds([...plan.site.outline, ...plan.site.items.flatMap((i) => (this.cut ? footprint(i) : wholeFootprint(i, plan))), ...plan.planters.flatMap(corners)])
+    const tall = Math.max(500, ...plan.site.items.map((i) => (this.cut && cuttable(i) ? Math.min(CUT, i.height) : i.height)), ...plan.planters.map((p) => heightOf(p, plan)))
     const centre = new Vector3((b.x0 + b.x1) / 2, tall / 4, (b.y0 + b.y1) / 2)
     const far = Math.hypot(b.x1 - b.x0, b.y1 - b.y0, tall) + 5000
     const a = Math.PI / 4 + (this.quarter * Math.PI) / 2
@@ -256,8 +326,16 @@ export class IsoView {
     this.request()
   }
 
+  /** How high a fence or hedge is shown. */
+  private cutAt(item: SiteItem, plan: Plan): number {
+    if (!this.cut || (item.kind !== 'fence' && item.kind !== 'hedge')) return Infinity
+    const away = outward(item, plan.site.outline)
+    const eye = this.camera.position.clone().sub(this.controls.target)
+    return (away.x * eye.x + away.y * eye.z) / (Math.hypot(eye.x, eye.z) || 1) > 0.1 ? CUT_NEAR : CUT
+  }
+
   private syncGround(plan: Plan) {
-    const key = JSON.stringify(plan.site)
+    const key = JSON.stringify([plan.site.outline, plan.site.items, this.cut, plan.site.items.map((i) => this.cutAt(i, plan))])
     if (key === this.groundKey) return
     this.groundKey = key
     for (const child of [...this.ground.children]) this.discard(child as Group)
@@ -267,13 +345,16 @@ export class IsoView {
     base.position.y = -61
     base.receiveShadow = true
     this.ground.add(base)
-    for (const item of plan.site.items) this.ground.add(buildItem(item))
+    for (const item of plan.site.items) this.ground.add(buildItem(item, this.cut, plan.site.outline, this.cutAt(item, plan)))
 
     const b = bounds([...plan.site.outline, ...plan.site.items.flatMap(footprint)])
-    const r = Math.hypot(b.x1 - b.x0, b.y1 - b.y0) / 2 + 2500
     const centre = new Vector3((b.x0 + b.x1) / 2, 0, (b.y0 + b.y1) / 2)
+    // Far enough for the whole of every house, or its shadow would have a piece missing.
+    const r = 2500 + Math.max(Math.hypot(b.x1 - b.x0, b.y1 - b.y0) / 2,
+      ...plan.site.items.flatMap((i) => wholeFootprint(i, plan).map((p) => Math.hypot(p.x - centre.x, p.y - centre.z, i.height))))
     this.sun.target.position.copy(centre)
-    this.sun.position.copy(centre).add(new Vector3(-0.35, 1, 0.55).normalize().multiplyScalar(2 * r))
+    this.reach = r
+    this.light()
     Object.assign(this.sun.shadow.camera, { left: -r, right: r, top: r, bottom: -r, near: 1, far: 4 * r })
     this.sun.shadow.camera.updateProjectionMatrix()
   }
@@ -304,9 +385,16 @@ export class IsoView {
     const r = this.renderer.domElement.getBoundingClientRect()
     const ray = new Raycaster()
     ray.setFromCamera(new Vector2(((e.clientX - r.left) / r.width) * 2 - 1, 1 - ((e.clientY - r.top) / r.height) * 2), this.camera)
-    const hit: Intersection | undefined = ray.intersectObjects(objects, true).find((i) => i.object instanceof Mesh)
+    const hit: Intersection | undefined = ray.intersectObjects(objects, true).find((i) => i.object instanceof Mesh && i.object.material !== unseen)
     return hit?.object ?? null
   }
+}
+
+/** The corners of everything there is of an item, also what the plan leaves out. */
+function wholeFootprint(item: SiteItem, plan: Plan): Point[] {
+  const { thick, shift } = whole(item, plan.site.outline)
+  const at = toWorld(item, shift)
+  return footprint(runsAlong(item) === 'length' ? { ...item, ...at, width: item.kind === 'building' ? thick : item.width } : { ...item, ...at, length: item.kind === 'building' ? thick : item.length })
 }
 
 const heightOf = (p: Planter, plan: Plan) =>
@@ -349,7 +437,95 @@ function buildPlanter(planter: Planter, plan: Plan, selected: boolean): Group {
   return group
 }
 
-function buildItem(item: SiteItem): Group {
+/** A wall seen from its side, standing on the ground, with the given line along its top and optionally another as its foot. */
+function wallShape(item: SiteItem, line: TopPoint[], thick: number, foot = 0) {
+  const all = run(item)
+  const at = (p: TopPoint, height: number) => new Vector2((p.at - 0.5) * all, height)
+  const under = foot ? [...line].reverse().map((p) => at(p, p.height - foot)) : [at(line.at(-1)!, 0), at(line[0]!, 0)]
+  const shape = new Shape([...line.map((p) => at(p, p.height)), ...under])
+  const geometry = new ExtrudeGeometry(shape, { depth: thick, bevelEnabled: false }).translate(0, 0, -thick / 2)
+  return runsAlong(item) === 'width' ? geometry.rotateY(-Math.PI / 2) : geometry
+}
+
+/** What is seen of a wall or house may be cut. Its shadow never is. */
+function buildWall(item: SiteItem, material: MeshLambertMaterial, cut: boolean, outline: Point[]): Object3D[] {
+  const top = topLine(item)
+  const cuts = cut && top.some((p) => p.height > CUT)
+  const thin = thickness(item)
+  const full = whole(item, outline)
+  const put = (mesh: Mesh, shift: Point) => { mesh.position.set(shift.x, mesh.position.y, shift.y); return mesh }
+  const here = { x: 0, y: 0 }
+  const edged = (mesh: Mesh) => { mesh.receiveShadow = true; mesh.add(new LineSegments(new EdgesGeometry(mesh.geometry), line)); return mesh }
+
+  const real = put(new Mesh(wallShape(item, top, full.thick), unseen), full.shift)
+  real.userData.shadow = 'real'
+  const low = new Mesh(wallShape(item, cutLine(top, CUT), thin), unseen)
+  low.userData.shadow = 'low'
+  // Cut, only the wall along the garden is left of a house.
+  const out: Object3D[] = [real, low, cuts
+    ? edged(new Mesh(wallShape(item, cutLine(top, CUT), thin), material))
+    : edged(put(new Mesh(wallShape(item, top, full.thick), material), full.shift))]
+  if (cuts && top.every((p) => p.height >= CUT)) {
+    // A dark face where the cut is, as on a drawing.
+    const face = put(new Mesh(wallShape(item, cutLine(top, CUT), thin), section), here)
+    face.scale.set(1, 4 / CUT, 1)
+    face.position.y = CUT
+    out.push(face)
+  }
+  if (!cuts && full.thick > thin) {
+    const tiles = edged(put(new Mesh(wallShape(item, top.map((p) => ({ ...p, height: p.height + 5 })), full.thick + 20, 180), tile), full.shift))
+    // A little longer than the walls, so the two never lie in the same plane.
+    tiles.scale[runsAlong(item) === 'length' ? 'x' : 'z'] = 1 + 20 / run(item)
+    out.push(tiles)
+  }
+  return out
+}
+
+/** A fence of weathered boards between concrete posts, or a clipped hedge. Cut or not, its shadow is whole. */
+function buildScreen(item: SiteItem, material: MeshLambertMaterial, cutAt: number): Object3D[] {
+  const along = runsAlong(item) === 'length'
+  const all = run(item)
+  const thick = thickness(item)
+  const box = (m: Material, u: number, long: number, v: number, deep: number, low: number, high: number) => {
+    const mesh = new Mesh(cube, m)
+    mesh.position.set(along ? u : v, (low + high) / 2, along ? v : u)
+    mesh.scale.set(along ? long : deep, high - low, along ? deep : long)
+    return mesh
+  }
+  const out: Object3D[] = []
+  const show = (m: Material, u: number, long: number, v: number, deep: number, low: number, high: number, edge = true) => {
+    if (low >= cutAt) return
+    const mesh = box(m, u, long, v, deep, low, Math.min(high, cutAt))
+    mesh.receiveShadow = true
+    if (edge) mesh.add(new LineSegments(cubeEdges, line))
+    out.push(mesh)
+  }
+  const h = item.height
+  if (item.kind === 'hedge') show(material, 0, all, 0, thick, 0, h)
+  else {
+    const plate = Math.min(FENCE.plate, h / 4)
+    const rows = Math.max(1, Math.round((h - plate) / FENCE.row))
+    const pitch = (h - plate) / rows
+    show(concrete, 0, all, 0, thick * 0.4, 0, plate)
+    show(shade, 0, all, 0, thick * 0.2, plate, h - 20, false)
+    for (let i = 0; i < rows; i++) {
+      const low = plate + i * pitch
+      // Boards take turns on both sides, each covering the gap between two on the other.
+      show(material, 0, all, thick * 0.2, thick * 0.2, low, low + pitch * 0.68)
+      show(material, 0, all, -thick * 0.2, thick * 0.2, Math.min(h, low + pitch * 0.5), Math.min(h, low + pitch * 1.18))
+    }
+    const bays = Math.max(1, Math.round(all / FENCE.bay))
+    for (let i = 0; i <= bays; i++) show(concrete, -all / 2 + 50 + ((all - 100) * i) / bays, 100, 0, thick, 0, h + 30)
+  }
+  for (const [shadow, high] of [['real', h], ['low', Math.min(h, CUT)]] as const) {
+    const mesh = box(unseen, 0, all, 0, item.kind === 'hedge' ? thick : thick * 0.6, 0, high)
+    mesh.userData.shadow = shadow
+    out.push(mesh)
+  }
+  return out
+}
+
+function buildItem(item: SiteItem, cut: boolean, outline: Point[], cutAt: number): Group {
   const group = new Group()
   group.userData.item = item.id
   const material = siteMat[item.kind]
@@ -382,9 +558,14 @@ function buildItem(item: SiteItem): Group {
     for (let i = 0; i < boards; i++) group.add(block(material, [0, 0, (i + 0.5) * h], [item.length, item.width, h], line))
     group.add(block(roof, [0, 0, walls + slab / 2], [item.length + 200, item.width + 200, slab], line))
   } else if (item.kind === 'building') {
-    const foot = Math.min(450, item.height / 3)
-    group.add(block(plinth, [0, 0, foot / 2], [item.length + 20, item.width + 20, foot], null),
-      block(material, [0, 0, (item.height + foot) / 2], [item.length, item.width, item.height - foot], line))
+    const foot = Math.min(450, ...topLine(item).map((p) => p.height / 3))
+    const { thick, shift } = cut ? { thick: thickness(item), shift: { x: 0, y: 0 } } : whole(item, outline)
+    const size = runsAlong(item) === 'length' ? [item.length, thick] as const : [thick, item.width] as const
+    group.add(block(plinth, [shift.x, shift.y, foot / 2], [size[0] + 20, size[1] + 20, foot], null), ...buildWall(item, material, cut, outline))
+  } else if (item.kind === 'fence' || item.kind === 'hedge') {
+    group.add(...buildScreen(item, material, cutAt))
+  } else if (item.kind === 'wall') {
+    group.add(...buildWall(item, material, cut, outline))
   } else {
     const height = item.kind === 'path' ? Math.max(6, item.height) : Math.max(1, item.height)
     group.add(block(material, [0, 0, height / 2], [item.length, item.width, height], item.kind === 'path' ? null : line))

@@ -1,4 +1,5 @@
 import './style.css'
+import { setUpCompass } from './compass.ts'
 import { compact, h } from './dom.ts'
 import { exportPdf } from './export.ts'
 import { PlanFileError, downloadPlan, parsePlan } from './file.ts'
@@ -9,7 +10,9 @@ import { setUpMobile } from './mobile.ts'
 import { PRESETS, examplePlan, squares } from './model.ts'
 import { Panel, deleteSelected, duplicateSelected, turnSelected } from './panel.ts'
 import { store } from './store.ts'
+import { setUpSun } from './sun-view.ts'
 import { TopView } from './top-view.ts'
+import { CUT, cuttable } from './walls.ts'
 
 const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
 
@@ -21,6 +24,36 @@ try { iso = new IsoView(byId('iso')) } catch (error) {
   console.error(error)
   byId('iso').append(h('p', { class: 'note' }, '3D needs WebGL, which this browser has turned off. The plan and the shopping list still work.'))
 }
+
+// Only offered when there is something to cut.
+const cut = byId<HTMLButtonElement>('cut')
+let cutting = false
+try { cutting = localStorage.getItem('garden-planner-cut') === 'yes' } catch { /* Starts whole. */ }
+const syncCut = () => {
+  cut.hidden = !iso || !store.plan.site.items.some((i) => cuttable(i) && i.height > CUT)
+  cut.setAttribute('aria-pressed', String(cutting))
+  iso?.setCut(cutting)
+}
+cut.onclick = () => {
+  cutting = !cutting
+  try { localStorage.setItem('garden-planner-cut', cutting ? 'yes' : 'no') } catch { /* Only a convenience. */ }
+  syncCut()
+}
+store.onChange(syncCut)
+syncCut()
+
+const showCompass = setUpCompass(byId('top'))
+if (iso) {
+  setUpSun({ iso, toggle: byId('sun-toggle'), bar: byId('sun'), stage: byId('iso'), setNorth: () => {
+    // On a phone the plan may be out of sight, or the bar for the selection may lie over the compass.
+    if (compact.matches) {
+      store.select(null)
+      panel.openSheet(null)
+      document.querySelector<HTMLButtonElement>('[data-view=top]')!.click()
+    }
+    showCompass()
+  } })
+} else byId('sun-toggle').hidden = true
 
 top.onMenu = showMenu
 if (iso) iso.onMenu = showMenu

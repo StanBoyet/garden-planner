@@ -11,6 +11,10 @@ Everything is derived from one plan object (`src/model.ts`). `src/parts.ts` turn
 
 `src/drawings.ts` draws the PDF's sheets from the same pieces, and `src/pdf.ts` writes the file. Its fonts (`public/fonts/pdf`) are static TrueType cuts of the web fonts.
 
+`src/walls.ts` handles walls whose top isn't level. In 3D, what is seen of a wall can be cut at 1.3 m while its shadow stays whole.
+
+`src/sun.ts` works out where the sun is over Wavre, Belgium, for any day and time, and `src/sun-view.ts` holds the sliders. North is part of the plan (`site.north`).
+
 Real garden plans and photos go in `private/`, which git ignores.
 
 The Open Graph image (`public/og.png`) is a 1200 × 630 screenshot of `/og/index.html` on the dev server.

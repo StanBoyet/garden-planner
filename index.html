@@ -58,11 +58,16 @@
       <div class="bar-top">
         <div class="group">
           <button id="turn-left" type="button">Turn left</button>
-          <button id="turn-right" type="button">Turn right</button>
+          <button id="turn-right" type="button" aria-label="Turn right">Turn<span> right</span></button>
         </div>
-        <button id="iso-fit" type="button">Fit</button>
+        <div class="group">
+          <button id="cut" type="button" aria-pressed="false" title="Cut walls, houses, fences and hedges so they don't hide the garden. Their shadows stay whole.">Cut<span> walls</span></button>
+          <button id="sun-toggle" type="button" aria-pressed="false">Sun</button>
+          <button id="iso-fit" type="button">Fit</button>
+        </div>
       </div>
       <div id="iso" class="stage"></div>
+      <div id="sun" role="group" aria-label="Sun" hidden></div>
     </section>
   </main>
   <div id="selection" role="group" aria-label="Selection" hidden></div>

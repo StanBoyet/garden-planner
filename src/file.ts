@@ -34,7 +34,11 @@ const box = (o: Obj, path: string, range: readonly [number, number]): Box => ({
 
 const readItem = (v: unknown, path: string): SiteItem => {
   const o = obj(v, path)
-  return { ...box(o, path, LIMITS.item), kind: oneOf(o.kind, `${path}.kind`, ITEM_KINDS), height: int(o.height, `${path}.height`, [0, 20000]),
+  const top = o.top === undefined || o.top === null ? null : list(o.top, `${path}.top`, (t, p) => {
+    const q = obj(t, p)
+    return { at: num(q.at, `${p}.at`, [0, 1]), height: int(q.height, `${p}.height`, [1, 20000]) }
+  }, 2)
+  return { ...box(o, path, LIMITS.item), top, deep: o.deep === undefined || o.deep === null ? null : int(o.deep, `${path}.deep`, LIMITS.item), kind: oneOf(o.kind, `${path}.kind`, ITEM_KINDS), height: top ? Math.max(...top.map((t) => t.height)) : int(o.height, `${path}.height`, [0, 20000]),
     // Files from before locking existed don't have it.
     locked: o.locked === undefined ? false : flag(o.locked, `${path}.locked`) }
 }
@@ -96,6 +100,8 @@ export function parsePlan(json: string): Plan {
         return { x: num(q.x, `${path}.x`), y: num(q.y, `${path}.y`) }
       }, 3),
       items: list(site.items, 'site.items', readItem),
+      // Files from before the sun existed don't have it.
+      north: site.north === undefined || site.north === null ? null : int(site.north, 'site.north', [0, 359]),
     },
     planters: list(o.planters, 'planters', readPlanter),
     stock,
