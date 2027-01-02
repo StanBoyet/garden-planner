@@ -28,4 +28,6 @@ export const HOLD = { time: 450, slack: 9 }
 
 /** Millimetres shown as centimetres, without trailing zeros. */
 export const cm = (mm: number) => String(Math.round(mm) / 10)
+/** Minutes as hours and minutes. */
+export const hours = (minutes: number) => { const m = Math.round(minutes); return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')} min` }
 export const metres = (mm: number) => `${(mm / 1000).toFixed(2)} m`

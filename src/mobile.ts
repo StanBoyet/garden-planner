@@ -1,8 +1,9 @@
-import { cm, compact, h } from './dom.ts'
+import { cm, compact, h, hours } from './dom.ts'
 import { openMenu, showMenu, type Entry } from './menu.ts'
 import { wallHeight } from './model.ts'
 import { duplicateSelected, deleteSelected, turnSelected, type Panel } from './panel.ts'
 import { store } from './store.ts'
+import { sunState } from './sun-state.ts'
 
 const HALF = '46dvh'
 const TALL = '82dvh'
@@ -32,9 +33,10 @@ export function setUpMobile({ panel, palette, bar, more, files }: {
     if (!box) return
     const planter = store.planter
     const size = `${cm(box.length)} × ${cm(box.width)} × ${cm(planter ? wallHeight(planter, store.plan) : store.item!.height)} cm`
+    const sun = planter && sunState.minutes(planter)
     const button = (name: string, onclick: (e: MouseEvent) => void, disabled = false) => h('button', { type: 'button', onclick, disabled }, name)
     bar.replaceChildren(
-      h('p', null, h('b', null, box.name), h('span', null, size)),
+      h('p', null, h('b', null, box.name), h('span', null, typeof sun === 'number' ? `${hours(sun)} of sun` : size)),
       h('div', { class: 'group' },
         button('Edit', () => panel.openSheet('panel')),
         ...(planter ? [
@@ -53,7 +55,7 @@ export function setUpMobile({ panel, palette, bar, more, files }: {
   // Numbers change while dragging, but the buttons must survive a press, so skip redraws that change nothing.
   let drawn = ''
   const sync = () => {
-    const key = JSON.stringify([store.selected, store.selected && store.plan.stock, store.plan.uses])
+    const key = JSON.stringify([store.selected, store.selected && store.plan.stock, store.plan.uses, store.planter && sunState.minutes(store.planter)])
     if (key === drawn) return
     drawn = key
     draw()

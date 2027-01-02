@@ -1,5 +1,5 @@
 import { type Board, type Cut, type GroupResult, canMinimiseCost } from './cuts.ts'
-import { cm, compact, h, metres } from './dom.ts'
+import { cm, compact, h, hours, metres } from './dom.ts'
 import { bounds } from './geometry.ts'
 import {
   ITEM_KINDS, LIMITS, OPTIONS, REACH, ROLES, SIDES, clamp, copyPlanter, newId, squares, stockFor, wallHeight, type Planter, type Role, type SiteItem,
@@ -7,6 +7,7 @@ import {
 import { buildParts } from './parts.ts'
 import { solvePlan } from './solve.ts'
 import { store } from './store.ts'
+import { MONTHS, dateOf, sunState } from './sun-state.ts'
 import { planterWarning, type TopView } from './top-view.ts'
 import { hasTop, run, setTop, startSide, thickness, type TopPoint } from './walls.ts'
 
@@ -16,6 +17,8 @@ type Tab = keyof typeof TABS
 const ROLE_NAMES: Record<Role, string> = {
   wall: 'Walls', post: 'Posts', rim: 'Top rim', slat: 'Trellis slats', bearer: 'Floor bearers', floor: 'Floor boards',
 }
+
+const sunLabel = (p: Planter) => { const m = sunState.minutes(p); return m === null ? '…' : `${hours(m)} of sun` }
 
 export class Panel {
   private tab: Tab = 'planter'
@@ -157,10 +160,10 @@ export class Panel {
       const all = store.plan.planters
       if (!all.length) return [h('p', { class: 'note' }, compact.matches ? 'No planters yet. Tap Add to choose a size.' : 'No planters yet. Drag one of the sizes above the plan onto it.')]
       return [
-        h('p', { class: 'note' }, 'Pick a planter here or on the plan to change it.'),
+        h('p', { class: 'note' }, 'Pick a planter here or on the plan to change it.', sunState.on ? ` Shown with the direct sun on ${dateOf(sunState.day)}.` : ''),
         h('ul', { class: 'picks' }, ...all.map((q) => h('li', null,
           h('button', { type: 'button', 'data-key': `pick-${q.id}`, onclick: () => store.select({ type: 'planter', id: q.id }) },
-            h('b', null, q.name), h('span', null, `${cm(q.length)} × ${cm(q.width)} × ${cm(wallHeight(q, store.plan))} cm`)),
+            h('b', null, q.name), h('span', null, sunState.on ? sunLabel(q) : `${cm(q.length)} × ${cm(q.width)} × ${cm(wallHeight(q, store.plan))} cm`)),
           planterWarning(q) ? h('span', { class: 'warn' }, planterWarning(q)) : null))),
       ]
     }
@@ -183,6 +186,7 @@ export class Panel {
         this.button('rows-more', '+', () => edit((q) => { q.rows++ }), { disabled: p.rows >= LIMITS.rows[1], 'aria-label': 'One board higher' })),
         `${p.rows} ${p.rows === 1 ? 'board' : 'boards'} of ${cm(board)} cm`),
       this.turnField(p),
+      ...this.sunFields(p),
       h('details', { class: 'squares' }, h('summary', null, `${along} × ${across} planting squares`),
         h('p', null, `Square foot gardening splits a bed into squares of about 30 cm. Here each is about ${Math.round((p.length - 2 * T) / along / 10)} × ${Math.round((p.width - 2 * T) / across / 10)} cm.`),
         h('p', null, 'Plants per square: 1 tomato, pepper or cabbage; 4 lettuces; 9 beets, spinach or bush beans; 16 carrots or radishes.')),
@@ -218,6 +222,19 @@ export class Panel {
         this.button('wood', 'Choose the wood', () => { this.show('wood'); store.refresh() }),
         this.button('done', 'All planters', () => store.select(null))),
     ].filter((n) => n !== null)
+  }
+
+  private sunFields(p: Planter): Node[] {
+    if (!sunState.on) return [h('p', { class: 'note' }, 'Turn on Sun above the 3D view to see how much sun this planter gets.')]
+    const sun = sunState.of(p)
+    if (!sun) return [h('p', { class: 'note' }, 'Working out the sun…')]
+    const most = Math.max(...sun.months, 60)
+    return [h('fieldset', { class: 'sun' },
+      h('p', null, h('b', null, hours(sun.today)), ` of direct sun on ${dateOf(sunState.day)}`),
+      h('ol', { class: 'year', 'aria-label': 'Hours of direct sun by month' }, ...sun.months.map((m, i) =>
+        h('li', { 'aria-label': `${MONTHS[i]}: ${hours(m)}` }, h('span', null, String(Math.round(m / 60))), h('i', { style: `height:${((m / most) * 3).toFixed(2)}rem` }), h('small', null, MONTHS[i]![0]!)))),
+      h('p', null, h('b', null, sun.suits.name), ` in the growing season: ${hours(sun.season)} a day on average from April to September. ${sun.suits.plants}`),
+      h('small', null, 'Under a clear sky. Clouds take away more than half of that in Belgium.'))]
   }
 
   private areaTab(): Node[] {

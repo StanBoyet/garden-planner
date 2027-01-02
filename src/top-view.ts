@@ -4,6 +4,7 @@ import {
 } from './geometry.ts'
 import { LIMITS, clamp, copyPlanter, isGround, newPlanter, squares, stockFor, type Box, type Planter, type Point } from './model.ts'
 import { type Selection, store } from './store.ts'
+import { sunState } from './sun-state.ts'
 
 const SNAP_PX = 9
 
@@ -449,8 +450,18 @@ export class TopView {
     g.append(s('rect', { class: 'edge', x: -L / 2, y: -W / 2, width: L, height: W, 'stroke-width': (p.id === store.selection?.id ? 2.5 : 1.25) * k }))
     const turn = L >= W ? p.rot : p.rot + 90
     const fits = Math.max(L, W) / k > p.name.length * 7 + 12 && Math.min(L, W) / k > 20
+    const minutes = sunState.minutes(p)
+    const long = Math.max(L, W) / k
+    const short = Math.min(L, W) / k
+    const sun = minutes === null ? null : `${(minutes / 60).toFixed(1)} h${long > 76 ? ' sun' : ''}`
+    // The selected planter also has its size along its edges.
+    const room = sun && long > 44 && short > (p.id === store.selection?.id ? 84 : fits ? 38 : 20)
+    // Under the name, as it is read.
+    const a = upright(turn) * (Math.PI / 180)
+    const shift = (by: number) => ({ x: p.x - Math.sin(a) * by * k, y: p.y + Math.cos(a) * by * k })
     return s('g', { class: `planter${warning ? ' bad' : ''}`, 'data-id': p.id, 'data-type': 'planter' },
-      s('title', null, warning ? `${p.name}: ${warning}` : p.name), g, fits ? label(p, p.name, 'name', turn) : null)
+      s('title', null, warning ? `${p.name}: ${warning}` : p.name), g,
+      fits ? label(room ? shift(-8) : p, p.name, 'name', turn) : null, room ? label(shift(fits ? 8 : 0), sun, 'name sun-hours', turn) : null)
   }
 
   private drawHandles(box: Box, label: (at: Point, t: string, c: string, turn?: number) => SVGTextElement, k: number) {

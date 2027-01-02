@@ -13,6 +13,8 @@ Everything is derived from one plan object (`src/model.ts`). `src/parts.ts` turn
 
 `src/walls.ts` handles walls whose top isn't level. In 3D, what is seen of a wall can be cut at 1.3 m while its shadow stays whole.
 
+`src/sun-hours.ts` counts the direct sun on each planter's soil, by looking towards the sun from spots on the bed every ten minutes.
+
 `src/sun.ts` works out where the sun is over Wavre, Belgium, for any day and time, and `src/sun-view.ts` holds the sliders. North is part of the plan (`site.north`).
 
 Real garden plans and photos go in `private/`, which git ignores.

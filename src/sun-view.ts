@@ -1,19 +1,14 @@
-import { h, s } from './dom.ts'
+import { h, hours as spell, s } from './dom.ts'
 import type { IsoView } from './iso-view.ts'
-import { HORIZON, PLACE, daylight, daysIn, moment, sunAt, sunDirection, wind } from './sun.ts'
+import { MONTHS, dateOf, days, sunState, year } from './sun-state.ts'
+import { HORIZON, PLACE, daylight, moment, sunAt, sunDirection, wind } from './sun.ts'
 import { store } from './store.ts'
 
 const KEY = 'garden-planner-sun'
 /** Playing a day, in milliseconds. */
 const PLAY = 12_000
-const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'] as const
-const year = new Date().getFullYear()
-const days = daysIn(year)
-
 const two = (n: number) => String(n).padStart(2, '0')
 const time = (minutes: number) => { const m = Math.round(minutes); return `${two(Math.floor(m / 60))}:${two(m % 60)}` }
-const span = (minutes: number) => { const m = Math.round(minutes); return `${Math.floor(m / 60)} h ${two(m % 60)} min` }
-const dateOf = (day: number) => { const d = new Date(Date.UTC(year, 0, day)); return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}` }
 const today = () => { const d = new Date(); return Math.round((Date.UTC(year, d.getMonth(), d.getDate()) - Date.UTC(year, 0, 1)) / 86_400_000) + 1 }
 
 /** The date and time sliders under the 3D view, and the small sky that shows where the sun is. */
@@ -95,6 +90,7 @@ export function setUpSun({ iso, toggle, bar, stage, setNorth }: {
   }
 
   const draw = () => {
+    sunState.set(on, day)
     toggle.setAttribute('aria-pressed', String(on))
     bar.hidden = !on
     sky.style.display = on ? '' : 'none'
@@ -105,11 +101,11 @@ export function setUpSun({ iso, toggle, bar, stage, setNorth }: {
     const position = up ? `${wind(spot.azimuth)}, ${Math.max(0, Math.round(spot.altitude))}° high` : 'Sun is down'
     iso.setSun({ ...sunDirection(spot, store.plan.site.north ?? 0), altitude: spot.altitude })
     date.textContent = dateOf(day)
-    length.textContent = `${span(light.length)} of daylight`
+    length.textContent = `${spell(light.length)} of daylight`
     clock.textContent = time(minute)
     where.textContent = position
     months.value = String(day)
-    months.setAttribute('aria-valuetext', `${dateOf(day)}, ${span(light.length)} of daylight`)
+    months.setAttribute('aria-valuetext', `${dateOf(day)}, ${spell(light.length)} of daylight`)
     hours.value = String(minute)
     hours.setAttribute('aria-valuetext', `${time(minute)}. ${position}`)
     sky.setAttribute('aria-label', `The sun's path over ${PLACE.name}. ${position}.`)
